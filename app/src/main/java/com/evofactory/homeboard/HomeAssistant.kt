@@ -282,6 +282,25 @@ class HaForecast(json: JSONObject) {
     val rain: Double? = json.optDouble("precipitation").takeUnless { it.isNaN() }
 }
 
+/**
+ * One of Home Assistant's notifications, the list under its bell: added by automations with
+ * `persistent_notification.create`, or by Home Assistant itself. [message] is Markdown.
+ */
+class HaNotification(json: JSONObject) {
+    val id: String = json.optString("notification_id")
+    val title: String? = json.string("title")
+    val message: String = json.optString("message")
+
+    /** In ms; null if Home Assistant gave no time this app understands */
+    val createdAt: Long? = json.string("created_at")?.let {
+        try {
+            OffsetDateTime.parse(it).toInstant().toEpochMilli()
+        } catch (_: DateTimeParseException) {
+            null
+        }
+    }
+}
+
 // Scenes and scripts are turned on, buttons pressed
 private val ActionDomains = setOf("scene", "script", "button", "input_button")
 private val PressedDomains = setOf("button", "input_button")
@@ -509,6 +528,28 @@ class HaSession internal constructor(private val socket: WebSocket) {
             put("forecast_type", type)
         }) { event ->
             onForecast(event.optJSONArray("forecast").objects().map(::HaForecast))
+        }
+        true
+    } catch (_: HaException) {
+        false
+    }
+
+    /**
+     * Keeps [notifications] up to date with Home Assistant's notifications, by id, starting with
+     * the current ones. False if this Home Assistant doesn't offer them.
+     */
+    suspend fun followNotifications(notifications: MutableMap<String, HaNotification>): Boolean = try {
+        subscribe("persistent_notification/subscribe") { event ->
+            val changed = event.optJSONObject("notifications") ?: return@subscribe
+            val ids = changed.keys().asSequence().toList()
+            val type = event.optString("type")
+            if (type == "removed") {
+                ids.forEach { notifications.remove(it) }
+                return@subscribe
+            }
+            // "current" has them all: those dismissed while disconnected go
+            if (type == "current") notifications.keys.retainAll(ids.toSet())
+            for (id in ids) changed.optJSONObject(id)?.let { notifications[id] = HaNotification(it) }
         }
         true
     } catch (_: HaException) {

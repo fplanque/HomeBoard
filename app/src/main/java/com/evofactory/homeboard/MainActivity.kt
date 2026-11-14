@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
     private var cameras by mutableStateOf(emptyList<Camera>())
     private var cameraGridLive by mutableStateOf(true)
     private var clipsShown by mutableStateOf(FrigateKind.entries.toList())
+    private var clipPadding by mutableStateOf(FrigateCapture(FrigateCapture.CLIP_DEFAULT_S.toDouble(), FrigateCapture.CLIP_DEFAULT_S.toDouble()))
     private var blackBackground by mutableStateOf(false)
     // What the Clips tab shows
     private var clipsKind by mutableStateOf(FrigateKind.Alert)
@@ -110,6 +111,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        HaAlertReads.load(this)
         // Last time's list: the tiles and the selection are there from the first frame
         installed = prefs.installedApps.ifEmpty { null }
         order = prefs.order
@@ -117,6 +119,7 @@ class MainActivity : ComponentActivity() {
         cameras = prefs.cameras
         cameraGridLive = prefs.cameraGridLive
         clipsShown = prefs.clipsShown
+        clipPadding = prefs.clipPadding
         blackBackground = prefs.blackBackground
         cameraGridMaxHardware = prefs.cameraGridMaxHardware
         DebugOverlay.shown = prefs.showDebugInfo
@@ -151,6 +154,7 @@ class MainActivity : ComponentActivity() {
                     val homeTabFocus = remember { FocusRequester() }
                     val alertsTabFocus = remember { FocusRequester() }
                     val assistantTabFocus = remember { FocusRequester() }
+                    val haAlertsTabFocus = remember { FocusRequester() }
                     var topBarSelected by remember { mutableStateOf(false) }
                     var homeTabSelected by remember { mutableStateOf(false) }
                     var firstTileSelected by remember { mutableStateOf(false) }
@@ -176,6 +180,8 @@ class MainActivity : ComponentActivity() {
                     // The top bar's, in their order on the Assistant tab, which has them all
                     val actions = remember(haEntities, haTopBar) { haEntities.filter { it in haTopBar }.take(MAX_HA_ACTIONS) }
                     val haConnection = rememberHaConnection(haServer, haEntities, haDisplay.dashboards)
+                    // The Alerts tab goes with the login
+                    LaunchedEffect(haServer.isSet) { if (!haServer.isSet && tab == HomeTab.HaAlerts) tab = HomeTab.Home }
                     val sideContent = haServer.isSet
                     // A dashboard in columns on the Home tab: the camera and the columns scroll sideways together
                     val homeStrip = sideContent && haDisplay.homeDashboard != null && haDisplay.homeColumns
@@ -264,6 +270,7 @@ class MainActivity : ComponentActivity() {
                                     HomeTab.Cameras -> secondTabFocus
                                     HomeTab.Alerts -> alertsTabFocus
                                     HomeTab.Assistant -> assistantTabFocus
+                                    HomeTab.HaAlerts -> haAlertsTabFocus
                                 }
                                 runCatching { tabFocus.requestFocus() }
                             }
@@ -305,10 +312,14 @@ class MainActivity : ComponentActivity() {
                             homeTabFocus = homeTabFocus,
                             alertsTabFocus = alertsTabFocus,
                             assistantTabFocus = assistantTabFocus,
+                            haAlertsTabFocus = haAlertsTabFocus,
+                            haAlertCount = HaAlertReads.unreadCount(haConnection.notifications.values),
                             onHomeTabSelected = { homeTabSelected = it },
                             // Part of the debug info
                             showFreeMemory = DebugOverlay.shown,
-                            tabs = HomeTab.entries.filter { it != HomeTab.Alerts || clipsShown.isNotEmpty() },
+                            tabs = HomeTab.entries.filter {
+                                (it != HomeTab.Alerts || clipsShown.isNotEmpty()) && (it != HomeTab.HaAlerts || haServer.isSet)
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(start = EdgePadding, top = TopPadding, end = EdgePadding)
@@ -375,6 +386,13 @@ class MainActivity : ComponentActivity() {
                                 // A changed certificate: its dialog again
                                 onSetUp = { if (frigateFeed?.changedCertificate != null) dismissedCertificate = null else frigateOpen = true },
                                 modifier = Modifier.weight(1f).fillMaxWidth().padding(top = EdgePadding),
+                            )
+                        } else if (tab == HomeTab.HaAlerts) {
+                            HaAlertsTab(
+                                connection = haConnection,
+                                tabFocus = haAlertsTabFocus,
+                                onLogIn = { haDialogOpen = true },
+                                modifier = Modifier.weight(1f).fillMaxWidth().padding(top = EdgePadding).onFocusChanged { middleSelected = it.hasFocus },
                             )
                         } else if (tab == HomeTab.Assistant) {
                             HaAssistantTab(
@@ -670,6 +688,11 @@ class MainActivity : ComponentActivity() {
                                 prefs.clipsShown = it
                                 if (it.isEmpty() && tab == HomeTab.Alerts) tab = HomeTab.Home
                             },
+                            clipPadding = clipPadding,
+                            onClipPaddingChange = {
+                                clipPadding = it
+                                prefs.clipPadding = it
+                            },
                             onDismiss = { frigateOpen = false },
                         )
                     }
@@ -721,8 +744,7 @@ class MainActivity : ComponentActivity() {
                     if (networkStatusOpen) {
                         NetworkStatusDialog(
                             frigate = frigateFeed,
-                            // It only connects with something to show
-                            homeAssistant = haConnection.takeIf { haServer.isSet && haEntities.isNotEmpty() },
+                            homeAssistant = haConnection.takeIf { haServer.isSet },
                             onOpenPing = { pingOpen = true },
                             onDismiss = { networkStatusOpen = false },
                         )

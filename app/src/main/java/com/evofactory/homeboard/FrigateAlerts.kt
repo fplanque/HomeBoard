@@ -126,6 +126,8 @@ class FrigateFeed(val client: FrigateClient) {
 
     // Frigate's version, asked once after the first query that worked
     var version by mutableStateOf<String?>(null)
+    /** Frigate's pre_capture and post_capture per camera, by "alert/driveway", for the Frigate dialog; null until read */
+    var captureTimes by mutableStateOf<Map<String, FrigateCapture>?>(null)
 
     // The live connection: when it was made, or else why there's none
     var socketConnectedAt by mutableStateOf<Long?>(null)
@@ -195,8 +197,8 @@ fun rememberFrigateFeed(server: FrigateServer, onCertificateAccepted: (String) -
                             AppLog.i("Frigate", "Version ${feed.version}")
                         } catch (_: FrigateException) {
                         }
-                        // Before a clip asks for them: once per start
-                        feed.client.loadCaptureTimes()
+                        // Once per start, for the Frigate dialog and the log
+                        feed.client.loadCaptureTimes().takeIf { it.isNotEmpty() }?.let { feed.captureTimes = it }
                     }
                     // One at a time: if the login stops working, it's only tried once
                     for (alert in latest) {
@@ -685,7 +687,8 @@ private fun ClipPlayer(
         // players have finished releasing, which can take longer than Media3 waits
         if (minimizeStreams) playerWatch.awaitOthersGone { status = "Waiting for other decoders to release…" }
         status = "Loading clip…"
-        player.setMediaItem(MediaItem.fromUri(client.clipUrl(alert)))
+        val padding = if (alert.kind == FrigateKind.Export) FrigateCapture.None else LauncherPrefs(context).clipPadding
+        player.setMediaItem(MediaItem.fromUri(client.clipUrl(alert, padding)))
         player.playWhenReady = true
         player.prepare()
     }

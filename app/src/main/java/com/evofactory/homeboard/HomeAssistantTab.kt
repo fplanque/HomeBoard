@@ -546,7 +546,7 @@ private val NoScroll = object : BringIntoViewSpec {
  * (Android's own behaviour on phones)
  */
 @OptIn(ExperimentalFoundationApi::class)
-private val MinimalScroll = object : BringIntoViewSpec {
+internal val MinimalScroll = object : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
         val end = offset + size
         val distance = when {

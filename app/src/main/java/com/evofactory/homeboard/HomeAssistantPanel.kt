@@ -105,6 +105,9 @@ class HaConnection {
         missingDashboards.keys.retainAll(keys.toSet())
     }
 
+    // Home Assistant's notifications by id, for the Alerts tab
+    val notifications = mutableStateMapOf<String, HaNotification>()
+
     // Weather forecasts by entity id
     val hourly = mutableStateMapOf<String, List<HaForecast>>()
     val daily = mutableStateMapOf<String, List<HaForecast>>()
@@ -173,7 +176,7 @@ class HaConnection {
 }
 
 /**
- * Follows [entityIds] on [server]. Connected only while the launcher is on screen; reconnects on
+ * Follows [entityIds] and Home Assistant's notifications on [server]. Connected only while the launcher is on screen; reconnects on
  * its own, except when the token is rejected: then it waits for a new login or an app restart, so
  * a wrong login doesn't hammer Home Assistant. It also reads the [dashboards] (their keys, see
  * [HaDashboardInfo.key]) and follows their entities, and reconnects at once when one is saved in
@@ -186,7 +189,7 @@ fun rememberHaConnection(server: HaServer, entityIds: List<String>, dashboards: 
 
     LaunchedEffect(server, entityIds, dashboards) {
         connection.keepDashboards(dashboards)
-        if (!server.isSet || (entityIds.isEmpty() && dashboards.isEmpty())) return@LaunchedEffect
+        if (!server.isSet) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             if (connection.status == HaStatus.TokenRejected) return@repeatOnLifecycle
             while (true) {
@@ -200,11 +203,13 @@ fun rememberHaConnection(server: HaServer, entityIds: List<String>, dashboards: 
                         val boards = dashboards.map { key -> parseDashboard(dashboardConfig(dashboardUrlPath(key))) }
                         dashboards.forEachIndexed { index, key -> connection.setDashboard(key, boards[index]) }
                         val followed = (entityIds + boards.flatMap { it?.entityIds.orEmpty() }).distinct()
-                        followEntities(followed, connection.entities)
+                        // None, for the Alerts tab only: Home Assistant takes an empty list as all of them
+                        if (followed.isNotEmpty()) followEntities(followed, connection.entities)
                         for (id in followed.filter(::isHaWeather)) {
                             followForecast(id, "hourly") { connection.hourly[id] = it }
                             followForecast(id, "daily") { connection.daily[id] = it }
                         }
+                        followNotifications(connection.notifications)
                         connection.session = this
                         connection.status = HaStatus.Connected
                         connection.connectedAt = System.currentTimeMillis()

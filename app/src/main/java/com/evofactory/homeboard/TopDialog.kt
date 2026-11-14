@@ -1,6 +1,20 @@
 package com.evofactory.homeboard
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -31,6 +45,8 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -125,6 +141,26 @@ private class TopDialogScopeImpl(override val close: FocusRequester) : TopDialog
 // A dialog's usual width
 private val DialogWidth = 640.dp
 
+// Between the dialog's edge and its content, on each side
+private val DialogPadding = 16.dp
+
+/**
+ * A dialog's [TopDialog] width that keeps each of [lines] on one line in [style], with [inset] of
+ * padding around them inside the dialog's own, e.g. a certificate's fingerprint; at least the usual width.
+ * Measured, so it holds whatever the TV's font and text size.
+ */
+@Composable
+fun dialogWidthFitting(vararg lines: String, style: TextStyle, inset: Dp): Dp {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val widest = remember(lines.toList(), style, density) {
+        lines.maxOfOrNull { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width } ?: 0
+    }
+    // 2 dp for rounding to whole pixels
+    return maxOf(DialogWidth, with(density) { widest.toDp() } + inset + DialogPadding * 2 + 2.dp)
+}
+
+@OptIn(ExperimentalFoundationApi::class) // LocalBringIntoViewSpec
 @Composable
 fun TopDialog(
     title: String,
@@ -168,13 +204,14 @@ fun TopDialog(
             contentAlignment = Alignment.TopCenter,
         ) {
             Surface(
-                modifier = Modifier.padding(top = if (atTop) AtTopGap else TopPadding).then(if (fullWidth) Modifier.padding(horizontal = EdgePadding) else Modifier),
+                // As much space below a dialog as tall as the screen as above it
+                modifier = Modifier.padding(top = if (atTop) AtTopGap else TopPadding, bottom = TopPadding).then(if (fullWidth) Modifier.padding(horizontal = EdgePadding) else Modifier),
                 shape = RoundedCornerShape(16.dp),
                 colors = SurfaceDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 Column(
                     modifier = (if (fullWidth) Modifier.fillMaxWidth() else Modifier.width(width))
-                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp, top = if (atTop) AtTopInnerPadding else 16.dp),
+                        .padding(start = DialogPadding, end = DialogPadding, bottom = 16.dp, top = if (atTop) AtTopInnerPadding else 16.dp),
                 ) {
                     // Buttons are filled with surfaceVariant: a step up, or they'd vanish into the dialog
                     val raised = MaterialTheme.colorScheme.copy(surfaceVariant = RaisedSurface)
@@ -244,11 +281,51 @@ fun TopDialog(
                     }
                     MenuDivider()
                     MaterialTheme(colorScheme = raised) {
-                        Column {
-                            val scope = remember { TopDialogScopeImpl(close) }
-                            scope.firstTop = firstTop
-                            scope.contentFocus = contentFocus
-                            scope.content()
+                        // Content taller than the screen (a long form on a 1080p TV) scrolls: the remote brings each item
+                        // into view, only as far as needed, and Down past the last one scrolls on to the end, Up past the
+                        // first back to the top. The hint stays below it.
+                        val scroll = rememberScrollState()
+                        val focusManager = LocalFocusManager.current
+                        val coroutines = rememberCoroutineScope()
+                        val step = with(LocalDensity.current) { ScrollStep.toPx() }
+                        val fade = with(LocalDensity.current) { ScrollFadeHeight.toPx() }
+                        val focusInside = remember { mutableStateOf(false) }
+                        val clearOfFades = remember(fade) {
+                            object : BringIntoViewSpec {
+                                override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) =
+                                    MinimalScroll.calculateScrollDistance(offset - fade, size + 2 * fade, containerSize)
+                            }
+                        }
+                        CompositionLocalProvider(LocalBringIntoViewSpec provides clearOfFades) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f, fill = false)
+                                    .scrollIndicators(scroll)
+                                    .onFocusChanged { focusInside.value = it.hasFocus }
+                                    .onKeyEvent { event ->
+                                        if (event.type != KeyEventType.KeyDown) return@onKeyEvent false
+                                        val down = when (event.key) {
+                                            Key.DirectionDown -> true
+                                            Key.DirectionUp -> false
+                                            else -> return@onKeyEvent false
+                                        }
+                                        // Content that fits: the focus moves as usual
+                                        if (if (down) !scroll.canScrollForward else !scroll.canScrollBackward) return@onKeyEvent false
+                                        if (focusManager.moveFocus(if (down) FocusDirection.Down else FocusDirection.Up)) {
+                                            // Up to the top row: the content shows from its start again
+                                            if (!down && !focusInside.value) coroutines.launch { scroll.animateScrollTo(0) }
+                                        } else {
+                                            coroutines.launch { scroll.animateScrollBy(if (down) step else -step) }
+                                        }
+                                        true
+                                    }
+                                    .verticalScroll(scroll),
+                            ) {
+                                val scope = remember { TopDialogScopeImpl(close) }
+                                scope.firstTop = firstTop
+                                scope.contentFocus = contentFocus
+                                scope.content()
+                            }
                         }
                     }
                     if (hint != null) {
@@ -267,6 +344,9 @@ fun TopDialog(
 
 // The X: a circle as tall as the buttons
 private val CloseSize = 40.dp
+
+// Down past the last item of content taller than the screen: about two rows at a time
+private val ScrollStep = 120.dp
 
 // A dialog at the top: as much space above it as between its edge and its buttons
 private val AtTopGap = 12.dp

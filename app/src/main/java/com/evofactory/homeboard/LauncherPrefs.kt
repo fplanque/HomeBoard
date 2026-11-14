@@ -181,6 +181,17 @@ class LauncherPrefs(context: Context) {
         get() = FrigateKind.entries.filter { prefs.getBoolean("clips_${it.api}", true) }
         set(value) = prefs.edit { FrigateKind.entries.forEach { putBoolean("clips_${it.api}", it in value) } }
 
+    /** Recording added before and after alert and detection clips (Frigate dialog), whatever Frigate keeps around them */
+    var clipPadding: FrigateCapture
+        get() = FrigateCapture(
+            prefs.getInt("clip_pre_roll", FrigateCapture.CLIP_DEFAULT_S).coerceIn(FrigateCapture.CLIP_RANGE).toDouble(),
+            prefs.getInt("clip_post_roll", FrigateCapture.CLIP_DEFAULT_S).coerceIn(FrigateCapture.CLIP_RANGE).toDouble(),
+        )
+        set(value) = prefs.edit {
+            putInt("clip_pre_roll", value.pre.toInt())
+            putInt("clip_post_roll", value.post.toInt())
+        }
+
     /** Labels every video with how it's drawn, HW (the TV's video pipeline) or GPU, and shows the free memory in the top bar */
     var showDebugInfo: Boolean
         get() = prefs.getBoolean("show_debug_info", false)

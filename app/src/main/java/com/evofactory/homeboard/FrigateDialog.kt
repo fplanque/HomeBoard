@@ -1,6 +1,8 @@
 package com.evofactory.homeboard
 
 import androidx.compose.foundation.background
+import androidx.tv.material3.OutlinedButton
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +52,9 @@ fun FrigateDialog(
     // Which lists the Clips tab offers; with none, the tab goes
     clipsShown: List<FrigateKind>,
     onClipsShownChange: (List<FrigateKind>) -> Unit,
+    // Recording added around alert and detection clips
+    clipPadding: FrigateCapture,
+    onClipPaddingChange: (FrigateCapture) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var url by remember { mutableStateOf(initial.url) }
@@ -114,6 +119,8 @@ fun FrigateDialog(
     TopDialog(
         title = "Frigate",
         onDismiss = ::close,
+        // The certificate's fingerprint on one line
+        width = dialogWidthFitting(formatFingerprint("0".repeat(64)), style = fingerprintStyle(), inset = FingerprintBoxInset),
         buttons = listOfNotNull(
             // Greyed out until everything needed is filled in. Stays enabled while connecting
             // (presses are ignored), so the remote keeps its place on it
@@ -123,7 +130,9 @@ fun FrigateDialog(
                 onDismiss()
             }.takeIf { initial != FrigateServer() },
         ),
-        contentFocus = { fields.current(listOf("url", "username", "password") + FrigateKind.entries.map { "clips_${it.api}" }) },
+        contentFocus = {
+            fields.current(listOf("url", "username", "password") + FrigateKind.entries.map { "clips_${it.api}" } + listOf("pre-", "pre+", "post-", "post+"))
+        },
     ) {
         val fieldModifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
         TvTextField(
@@ -207,6 +216,42 @@ fun FrigateDialog(
                 onClipsShownChange(FrigateKind.entries.filter { if (it == kind) !on else it in clipsShown })
             }
         }
+        Text(
+            "Clip padding",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            fun set(pre: Int = clipPadding.pre.toInt(), post: Int = clipPadding.post.toInt()) =
+                onClipPaddingChange(FrigateCapture(pre.coerceIn(FrigateCapture.CLIP_RANGE).toDouble(), post.coerceIn(FrigateCapture.CLIP_RANGE).toDouble()))
+            val pre = clipPadding.pre.toInt()
+            val post = clipPadding.post.toInt()
+            Text("Pre-roll", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.weight(1f))
+            // One row: Left from its first button goes to the X, Right from its last to the top row
+            OutlinedButton(onClick = { set(pre = pre - 1) }, modifier = fields.row("pre-").ringToTop(right = false)) { Text("−") }
+            Text("$pre s", style = MaterialTheme.typography.titleMedium)
+            OutlinedButton(onClick = { set(pre = pre + 1) }, modifier = fields.row("pre+").ringToTop(left = false, right = false)) { Text("+") }
+            Spacer(Modifier.weight(1f))
+            Text("Post-roll", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = { set(post = post - 1) }, modifier = fields.row("post-").ringToTop(left = false, right = false)) { Text("−") }
+            Text("$post s", style = MaterialTheme.typography.titleMedium)
+            OutlinedButton(onClick = { set(post = post + 1) }, modifier = fields.row("post+").ringToTop(left = false)) { Text("+") }
+        }
+        frigateKeptNote(feed?.takeIf { initial.isSet && baseUrl == initial.url }?.captureTimes, clipPadding)?.let { note ->
+            Text(
+                note,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
         LaunchedEffect(Unit) { (if (canConnect) connectButton else urlField).requestFocus() }
     }
 }
@@ -267,7 +312,7 @@ private fun FrigateConnectionBox(feed: FrigateFeed?, username: String, https: Bo
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(label, style = small, color = faint)
                 if (pin.isNotEmpty()) {
-                    Text(formatFingerprint(pin), style = small.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.onSurface)
+                    Text(formatFingerprint(pin), style = fingerprintStyle(), color = MaterialTheme.colorScheme.onSurface, softWrap = false)
                 }
             }
         }
@@ -288,9 +333,13 @@ fun FrigateCertificateDialog(
     onDismiss: () -> Unit,
 ) {
     val accept = remember { FocusRequester() }
+    val trusted = "Trusted: ${formatFingerprint(server.certPin)}"
+    val now = "Now: ${formatFingerprint(offered)}"
     TopDialog(
         title = "Frigate certificate changed",
         onDismiss = onDismiss,
+        // Each fingerprint on one line
+        width = dialogWidthFitting(trusted, now, style = MaterialTheme.typography.bodyMedium, inset = 24.dp),
         buttons = listOf(
             DialogButton("Accept", primary = true, focus = accept) {
                 onAccept()
@@ -306,8 +355,8 @@ fun FrigateCertificateDialog(
             "Frigate at ${server.url} shows a different certificate from the one this TV trusts, so alerts have stopped.",
             "That's expected if its certificate was renewed or replaced. If nobody changed it, something else may be " +
                 "answering in Frigate's place: close this, and accepting the new certificate would send it the password.",
-            "Trusted: ${formatFingerprint(server.certPin)}",
-            "Now: ${formatFingerprint(offered)}",
+            trusted,
+            now,
         ).forEach {
             Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
         }
@@ -317,3 +366,9 @@ fun FrigateCertificateDialog(
 
 /** A SHA-256 fingerprint in groups of 4 hex digits, as the iPad app shows it */
 fun formatFingerprint(hex: String): String = hex.chunked(4).joinToString(" ")
+
+@Composable
+private fun fingerprintStyle() = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace)
+
+// Around the fingerprint in the connection box: its 12 dp margin and 12 dp padding, on each side
+private val FingerprintBoxInset = 48.dp

@@ -31,9 +31,12 @@ fun Modifier.scrollIndicators(state: ScrollableState): Modifier = composed {
     }
 }
 
+/** How far the fade at each edge reaches in: a selected item scrolls clear of it */
+internal val ScrollFadeHeight = 32.dp
+
 private fun DrawScope.edge(shown: Float, top: Boolean, chevron: androidx.compose.ui.graphics.Color) {
     val dialog = AppColorScheme.surfaceVariant
-    val fade = 32.dp.toPx()
+    val fade = ScrollFadeHeight.toPx()
     val y = if (top) 0f else size.height - fade
     val solid = dialog.copy(alpha = 0.95f * shown)
     val clear = dialog.copy(alpha = 0f)

@@ -143,8 +143,52 @@ class FrigateAlert(
             ?: listOf(cameraName, objects.joinToString(", ")).filter { it.isNotEmpty() }.joinToString(" · ")
 }
 
-/** Seconds of recording Frigate keeps before and after an alert or detection: its `pre_capture` and `post_capture` */
-data class FrigateCapture(val pre: Double, val post: Double)
+/**
+ * Seconds of recording around an alert or detection: what Frigate keeps (its `pre_capture` and
+ * `post_capture`), or the clips' padding chosen in the Frigate dialog
+ */
+data class FrigateCapture(val pre: Double, val post: Double) {
+    companion object {
+        val None = FrigateCapture(0.0, 0.0)
+        /** The clips' padding until changed: 4 s, as Frigate's own app opens a review item (`REVIEW_PADDING`) */
+        const val CLIP_DEFAULT_S = 4
+        val CLIP_RANGE = 0..60
+    }
+}
+
+/**
+ * For the Frigate dialog, e.g. "Frigate keeps 7 s before and 10 s after alerts, 5 s before and after
+ * detections (its pre_capture and post_capture)." As in the iPad app. Null until read.
+ */
+fun frigateKeptNote(times: Map<String, FrigateCapture>?, padding: FrigateCapture): String? {
+    if (times.isNullOrEmpty()) return null
+    fun seconds(values: List<Double>): String {
+        val low = values.min().toInt()
+        val high = values.max().toInt()
+        return if (low == high) "$low s" else "$low to $high s"
+    }
+    class Kept(val text: String, val pre: Double, val post: Double)
+    fun kept(kind: FrigateKind): Kept? {
+        val found = times.filterKeys { it.startsWith("${kind.api}/") }.values.toList()
+        if (found.isEmpty()) return null
+        val pre = seconds(found.map { it.pre })
+        val post = seconds(found.map { it.post })
+        return Kept(if (pre == post) "$pre before and after" else "$pre before and $post after", found.minOf { it.pre }, found.minOf { it.post })
+    }
+    val alerts = kept(FrigateKind.Alert)
+    val detections = kept(FrigateKind.Detection)
+    val parts = if (alerts != null && detections != null && alerts.text == detections.text) {
+        listOf("${alerts.text} alerts and detections")
+    } else {
+        listOfNotNull(alerts?.let { "${it.text} alerts" }, detections?.let { "${it.text} detections" })
+    }
+    if (parts.isEmpty()) return null
+    var note = "Frigate keeps ${parts.joinToString(", ")} (its pre_capture and post_capture)."
+    if (listOfNotNull(alerts, detections).any { padding.pre > it.pre || padding.post > it.post }) {
+        note += " Beyond that, a clip only gets more where Frigate records continuously."
+    }
+    return note
+}
 
 /**
  * Address as typed → base URL, e.g. "192.168.1.30" → "https://192.168.1.30:8971": https:// is
@@ -463,11 +507,6 @@ class FrigateClient(private val server: FrigateServer) {
         }.also { captureTimes = it }
     }
 
-    private suspend fun capture(alert: FrigateAlert): FrigateCapture = when (alert.kind) {
-        FrigateKind.Export -> FrigateCapture(0.0, 0.0)
-        else -> loadCaptureTimes()["${alert.kind.api}/${alert.camera}"] ?: FrigateCapture(DEFAULT_CAPTURE_S, DEFAULT_CAPTURE_S)
-    }
-
     /** Kept in memory while the list refreshes; null if there's none to show */
     suspend fun thumbnail(alert: FrigateAlert): ImageBitmap? {
         val path = alert.thumbnailPath ?: return null
@@ -505,13 +544,12 @@ class FrigateClient(private val server: FrigateServer) {
     }
 
     /**
-     * An export's own file, or what was recorded during the alert or detection, with the recording
-     * Frigate keeps before and after it, never past now. Frigate's review times are the activity
-     * alone, so a clip cut to them starts and ends too tight.
+     * An export's own file, or what was recorded during the alert or detection, with [padding] before
+     * and after it (Frigate dialog), never past now. Frigate's review times are the activity alone, so
+     * a clip cut to them starts and ends too tight.
      */
-    suspend fun clipUrl(alert: FrigateAlert): String {
+    fun clipUrl(alert: FrigateAlert, padding: FrigateCapture): String {
         alert.videoPath?.let { return server.url + it }
-        val padding = capture(alert)
         val now = System.currentTimeMillis() / 1000.0
         val start = floor(alert.startTime - padding.pre).toLong()
         val end = ceil(alert.endTime?.let { minOf(it + padding.post, now) } ?: now).toLong()

@@ -43,7 +43,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** What the screen above the apps shows. [color]: the remote's colour button that opens it, softened, for the open tab's underline. */
+/**
+ * What the screen above the apps shows. [color]: the remote's colour button that opens it,
+ * softened, for the open tab's underline; unspecified for none, underlined in the text's colour.
+ */
 enum class HomeTab(val label: String, val color: Color) {
     /** The main camera and Home Assistant */
     Home("Home", Color(0xFFD9605A)),
@@ -56,6 +59,9 @@ enum class HomeTab(val label: String, val color: Color) {
 
     /** Every chosen Home Assistant sensor and action, in a card per room */
     Assistant("Assistant", Color(0xFF5A8FD9)),
+
+    /** Home Assistant's notifications */
+    HaAlerts("Alerts", Color.Unspecified),
 }
 
 /** The top bar: tabs on the left; free memory, action buttons, the settings cog and the time on the right. */
@@ -67,10 +73,13 @@ fun HomeTopBar(
     homeTabFocus: FocusRequester,
     alertsTabFocus: FocusRequester,
     assistantTabFocus: FocusRequester,
+    haAlertsTabFocus: FocusRequester,
+    // After the Alerts tab's name, unless 0
+    haAlertCount: Int,
     onHomeTabSelected: (Boolean) -> Unit,
     showFreeMemory: Boolean,
     modifier: Modifier = Modifier,
-    // The Clips tab goes when the Frigate dialog has turned all its lists off
+    // The Clips tab goes when the Frigate dialog has turned all its lists off, the Alerts tab without Home Assistant
     tabs: List<HomeTab> = HomeTab.entries,
     actions: @Composable RowScope.() -> Unit = {},
     settings: @Composable () -> Unit,
@@ -82,7 +91,7 @@ fun HomeTopBar(
     ) {
         tabs.forEach { entry ->
             TabButton(
-                entry.label,
+                if (entry == HomeTab.HaAlerts && haAlertCount > 0) "${entry.label} · $haAlertCount" else entry.label,
                 selected = entry == tab,
                 underline = entry.color,
                 onSelect = { onTabChange(entry) },
@@ -91,6 +100,7 @@ fun HomeTopBar(
                     HomeTab.Cameras -> Modifier.focusRequester(secondTabFocus)
                     HomeTab.Alerts -> Modifier.focusRequester(alertsTabFocus)
                     HomeTab.Assistant -> Modifier.focusRequester(assistantTabFocus)
+                    HomeTab.HaAlerts -> Modifier.focusRequester(haAlertsTabFocus)
                 },
             )
         }
