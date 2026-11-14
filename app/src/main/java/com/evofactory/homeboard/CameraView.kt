@@ -982,13 +982,16 @@ private val CAMERA_AUDIO = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).set
 /** The camera's RTSP answer, e.g. "SETUP 401", in plain words */
 private fun describeRtsp(causes: List<Throwable>): String? {
     val message = causes.firstOrNull { it is RtspMediaSource.RtspPlaybackException }?.message ?: return null
-    return when (Regex("""\b\d{3}\b""").find(message)?.value) {
+    val code = Regex("""\b\d{3}\b""").find(message)?.value
+    return when (code) {
         "401" -> "The camera refused the login: check the user name and password"
         "403" -> "The camera refused access to this stream (403)"
         "404" -> "The camera has no stream at this address: check the part after the port (404)"
         "454" -> "The camera dropped the session (454)"
         "461" -> "The camera doesn't support this transport: try TCP (461)"
-        "503" -> "The camera is busy, maybe too many viewers (503)"
+        // What the camera said, then what it most likely means: cameras serve a few viewers per
+        // stream, and some answer 500 rather than 503 once they're all taken
+        "500", "503" -> "Code $code: \"$message\"\nThe camera may already be serving its maximum number of viewers"
         else -> "The camera answered: $message"
     }
 }
@@ -1188,7 +1191,7 @@ private fun CompactCameraStatus(status: ConnectionStatus) {
             when {
                 status.waitingForDecoders -> "Waiting for a decoder…"
                 status.phase == Phase.WaitingForNetwork -> "Network down"
-                status.lostAt != null -> "Substream offline"
+                status.lostAt != null -> "Offline"
                 else -> "Connecting…"
             },
             style = MaterialTheme.typography.labelMedium,

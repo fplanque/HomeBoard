@@ -405,17 +405,21 @@ private fun BoxWithConstraintsScope.SectionColumns(
 ) {
     val density = LocalDensity.current
     val viewHeight = constraints.maxHeight
-    // On the tab, a gap as wide as the margin: then a tenth of the fourth column shows at first,
-    // and a twentieth of each neighbour once scrolled, with the same column width
-    val gap = if (inset > 0.dp) inset else PanelItemSpacing
+    // Between the columns
+    val gap = PanelItemSpacing
+    // Between what comes first (the Home tab's camera) and the columns: as wide as the margin
+    val leadGap = if (inset > 0.dp) inset else PanelItemSpacing
+    // On the tab, the columns are as wide as with a gap as wide as the margin, which they had
+    // before 2026-11-14: the room the narrower gap leaves shows more of the fourth column
+    val widthGap = leadGap
     // What comes before the columns, with its gap
-    val lead = leading?.let { it.width + gap } ?: 0.dp
+    val lead = leading?.let { it.width + leadGap } ?: 0.dp
     // On the tab, as many as fit with a tenth of the next at the edge. Beside what comes first,
     // one column, with only the next one's edge showing: its rounded corners and padding, none of
     // what's inside it. Alone, it ends at the inset.
-    val shown = if (leading != null) 1 else ((maxWidth - inset + gap) / (MinCardWidth + gap)).toInt().coerceAtLeast(1)
+    val shown = if (leading != null) 1 else ((maxWidth - inset + widthGap) / (MinCardWidth + widthGap)).toInt().coerceAtLeast(1)
     val columnWidth = when {
-        leading == null -> (maxWidth - inset - lead - gap * shown) / (shown + FirstPeek)
+        leading == null -> (maxWidth - inset - lead - widthGap * shown) / (shown + FirstPeek)
         cards.size > 1 -> maxWidth - inset - lead - gap - CardSidePadding
         else -> maxWidth - inset * 2 - lead
     }
@@ -468,7 +472,7 @@ private fun BoxWithConstraintsScope.SectionColumns(
                 .fillMaxSize()
                 .horizontalScroll(sideways)
                 .padding(horizontal = inset + endRoom),
-            horizontalArrangement = Arrangement.spacedBy(gap),
+            horizontalArrangement = Arrangement.spacedBy(leadGap),
         ) {
             if (leading != null) {
                 Box(Modifier.width(leading.width).onFocusChanged { if (it.hasFocus) selected = -1 }) { leading.content() }

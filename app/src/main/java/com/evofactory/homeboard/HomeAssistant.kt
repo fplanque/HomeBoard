@@ -230,7 +230,7 @@ class HaEntity(
             // From dashboards: lights, switches, covers… show their state in words
             domain == "climate" -> listOfNotNull(
                 state.words(),
-                attributes.optDouble("current_temperature").takeUnless { it.isNaN() }?.let { "${it.roundToInt()}°" },
+                attributes.optDouble("current_temperature").takeUnless { it.isNaN() }?.let { "%.1f°".format(java.util.Locale.ROOT, it) },
             ).joinToString(" · ")
             domain in PersonDomains -> when (state) {
                 "home" -> "Home"

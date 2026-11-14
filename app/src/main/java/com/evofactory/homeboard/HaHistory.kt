@@ -2,6 +2,9 @@ package com.evofactory.homeboard
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -152,14 +155,37 @@ fun HistoryGraph(connection: HaConnection, graph: HaGraph, names: Map<String, St
     val labelStyle = MaterialTheme.typography.labelSmall
     val density = LocalDensity.current
     val labelWidth = with(density) {
-        (charts.flatMap { listOf(it.highLabel, it.lowLabel) }.maxOfOrNull { measurer.measure(it, labelStyle).size.width } ?: 0).toDp()
+        (charts.flatMap { listOf(it.highLabel, it.midLabel, it.lowLabel) }.maxOfOrNull { measurer.measure(it, labelStyle).size.width } ?: 0).toDp()
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         charts.forEach { chart ->
             LineChart(chart, start, now, labelWidth)
-            chart.entities.forEach { (entity, color) ->
-                SensorReading(entity.id, connection.entities[entity.id], entity.name ?: names[entity.id], iconColor = color)
+            // How long the chart covers, and its scale's unit, which the scale leaves out
+            Row(Modifier.fillMaxWidth()) {
+                Text("Last ${duration(graph.hours)}", style = MaterialTheme.typography.bodySmall, color = FaintText, maxLines = 1, modifier = Modifier.weight(1f))
+                chart.unit?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = FaintText, maxLines = 1) }
+            }
+            // Which line is which: the entity's icon in the line's color and its name, two per
+            // line, a long name cut short
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                chart.entities.chunked(2).forEach { pair ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        pair.forEach { (entity, color) ->
+                            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                MdiIcon(connection.entities[entity.id]?.icon ?: "", color = color, size = 14.dp, fallback = "mdi:circle-medium")
+                                Text(
+                                    entity.name ?: names[entity.id] ?: connection.entities[entity.id]?.name ?: entity.id,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
+                }
             }
         }
         barEntities.forEach { entity ->
@@ -172,11 +198,14 @@ fun HistoryGraph(connection: HaConnection, graph: HaGraph, names: Map<String, St
                 }
             }
         }
-        Text(
-            "Last ${duration(graph.hours)}",
-            style = MaterialTheme.typography.bodySmall,
-            color = FaintText,
-        )
+        // Under the charts' legends already
+        if (charts.isEmpty()) {
+            Text(
+                "Last ${duration(graph.hours)}",
+                style = MaterialTheme.typography.bodySmall,
+                color = FaintText,
+            )
+        }
     }
 }
 
@@ -185,7 +214,7 @@ fun HistoryGraph(connection: HaConnection, graph: HaGraph, names: Map<String, St
  * from the lowest value to the highest, or the graph's own bounds.
  */
 private class Chart(
-    unit: String?,
+    val unit: String?,
     val entities: List<Pair<GraphEntity, Color>>,
     val lines: List<Pair<Color, List<HaHistoryPoint>>>,
     graph: HaGraph,
@@ -207,11 +236,13 @@ private class Chart(
         this.high = high
     }
 
-    val highLabel = axisValue(high, unit)
-    val lowLabel = axisValue(low, unit)
+    // Numbers only: the legend under the chart gives the unit
+    val highLabel = axisValue(high)
+    val midLabel = axisValue((high + low) / 2)
+    val lowLabel = axisValue(low)
 }
 
-/** A chart's lines from [start] to [end], with its scale's top and bottom at the left, [labelWidth] wide */
+/** A chart's lines from [start] to [end], with its scale at the right, [labelWidth] wide: a value at each grid line */
 @Composable
 private fun LineChart(chart: Chart, start: Long, end: Long, labelWidth: Dp) {
     val low = chart.low
@@ -219,10 +250,6 @@ private fun LineChart(chart: Chart, start: Long, end: Long, labelWidth: Dp) {
     val lines = chart.lines
     val grid = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
     Row(Modifier.fillMaxWidth().height(ChartHeight), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.width(labelWidth).fillMaxHeight()) {
-            Text(chart.highLabel, style = MaterialTheme.typography.labelSmall, color = FaintText, maxLines = 1, modifier = Modifier.align(Alignment.TopEnd))
-            Text(chart.lowLabel, style = MaterialTheme.typography.labelSmall, color = FaintText, maxLines = 1, modifier = Modifier.align(Alignment.BottomEnd))
-        }
         Canvas(Modifier.weight(1f).fillMaxHeight()) {
             val stroke = 2.dp.toPx()
             val inset = stroke / 2
@@ -248,6 +275,11 @@ private fun LineChart(chart: Chart, start: Long, end: Long, labelWidth: Dp) {
                 points.lastOrNull()?.state?.toDoubleOrNull()?.let { if (drawing) path.lineTo(size.width, y(it)) }
                 drawPath(path, color, style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
+        }
+        Box(Modifier.width(labelWidth).fillMaxHeight()) {
+            Text(chart.highLabel, style = MaterialTheme.typography.labelSmall, color = FaintText, maxLines = 1, modifier = Modifier.align(Alignment.TopStart))
+            Text(chart.midLabel, style = MaterialTheme.typography.labelSmall, color = FaintText, maxLines = 1, modifier = Modifier.align(Alignment.CenterStart))
+            Text(chart.lowLabel, style = MaterialTheme.typography.labelSmall, color = FaintText, maxLines = 1, modifier = Modifier.align(Alignment.BottomStart))
         }
     }
 }
@@ -307,10 +339,8 @@ private val ChartHeight = 80.dp
 private val TimelineHeight = 20.dp
 
 /** A scale's value: whole from 100 on, else to one decimal, without a trailing ".0" */
-private fun axisValue(value: Double, unit: String?): String {
-    val number = if (abs(value) >= 100) value.roundToInt().toString() else ((value * 10).roundToInt() / 10.0).toString().removeSuffix(".0")
-    return listOfNotNull(number, unit).joinToString(" ")
-}
+private fun axisValue(value: Double): String =
+    if (abs(value) >= 100) value.roundToInt().toString() else ((value * 10).roundToInt() / 10.0).toString().removeSuffix(".0")
 
 /** "24 hours", "1 hour", "30 minutes" */
 private fun duration(hours: Double): String = when {
