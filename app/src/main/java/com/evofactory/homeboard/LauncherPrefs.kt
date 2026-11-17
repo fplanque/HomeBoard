@@ -81,6 +81,41 @@ class LauncherPrefs(context: Context) {
         get() = prefs.getString("ha_username", null) ?: ""
         set(value) = prefs.edit { putString("ha_username", value) }
 
+    // This TV's registration with Home Assistant's Mobile App integration, see [setUpHaPush]. Per
+    // TV: never in settings files or transfers.
+
+    /** The device name chosen in the Home Assistant dialog; empty for [haDefaultDeviceName] */
+    var haDeviceName: String
+        get() = prefs.getString("ha_device_name", null) ?: ""
+        set(value) = prefs.edit { putString("ha_device_name", value) }
+
+    /** The webhook Home Assistant gave this TV when it registered, for [haPushServer]; empty if none */
+    var haPushWebhookId: String
+        get() = prefs.getString("ha_push_webhook_id", null) ?: ""
+        set(value) = prefs.edit { putString("ha_push_webhook_id", value) }
+
+    /** The Home Assistant address [haPushWebhookId] belongs to */
+    var haPushServer: String
+        get() = prefs.getString("ha_push_server", null) ?: ""
+        set(value) = prefs.edit { putString("ha_push_server", value) }
+
+    /** The device name Home Assistant has for this TV now, which names its notify action */
+    var haPushName: String
+        get() = prefs.getString("ha_push_name", null) ?: ""
+        set(value) = prefs.edit { putString("ha_push_name", value) }
+
+    /** Forgets the registration: the next connection registers again */
+    fun forgetHaPush() = prefs.edit {
+        remove("ha_push_webhook_id")
+        remove("ha_push_server")
+        remove("ha_push_name")
+    }
+
+    /** The notifications Home Assistant sent this TV, as JSON, see [HaPushInbox] */
+    var haPushMessages: String?
+        get() = prefs.getString("ha_push_messages", null)
+        set(value) = prefs.edit { putString("ha_push_messages", value) }
+
     /**
      * Everything from Home Assistant on the Assistant tab, in its order there: weather, sensors,
      * scenes, scripts and buttons. The sensors and weather also show next to the camera.

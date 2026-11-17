@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -61,7 +63,7 @@ enum class HomeTab(val label: String, val color: Color) {
     Assistant("Assistant", Color(0xFF5A8FD9)),
 
     /** Home Assistant's notifications */
-    HaAlerts("Alerts", Color.Unspecified),
+    HaAlerts("Notifications", Color.Unspecified),
 }
 
 /** The top bar: tabs on the left; free memory, action buttons, the settings cog and the time on the right. */
@@ -74,7 +76,7 @@ fun HomeTopBar(
     alertsTabFocus: FocusRequester,
     assistantTabFocus: FocusRequester,
     haAlertsTabFocus: FocusRequester,
-    // After the Alerts tab's name, unless 0
+    // In a badge after the Notifications tab's name, unless 0
     haAlertCount: Int,
     onHomeTabSelected: (Boolean) -> Unit,
     showFreeMemory: Boolean,
@@ -91,7 +93,8 @@ fun HomeTopBar(
     ) {
         tabs.forEach { entry ->
             TabButton(
-                if (entry == HomeTab.HaAlerts && haAlertCount > 0) "${entry.label} · $haAlertCount" else entry.label,
+                entry.label,
+                badge = if (entry == HomeTab.HaAlerts) haAlertCount else 0,
                 selected = entry == tab,
                 underline = entry.color,
                 onSelect = { onTabChange(entry) },
@@ -131,6 +134,8 @@ fun TabButton(
     modifier: Modifier = Modifier,
     underline: Color = Color.Unspecified,
     secondary: Boolean = false,
+    // Unread items, in a red badge after the name, unless 0
+    badge: Int = 0,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -158,7 +163,11 @@ fun TabButton(
         }
         // The text alone is centred, in line with the buttons on the right; the line hangs just below
         // it, drawn outside the layout so it doesn't push the text up
-        Box(Modifier.fillMaxHeight().padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.fillMaxHeight().padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 label,
                 style = MaterialTheme.typography.titleMedium.let { if (secondary) it.copy(fontWeight = FontWeight.Normal) else it },
@@ -172,7 +181,23 @@ fun TabButton(
                     )
                 },
             )
+            if (badge > 0) CountBadge(badge)
         }
+    }
+}
+
+/** A count of unread items: white on a red pill, round for one digit */
+@Composable
+fun CountBadge(count: Int) {
+    Box(
+        Modifier.heightIn(min = 22.dp).widthIn(min = 22.dp).background(ErrorColor, RoundedCornerShape(50)).padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            if (count > 99) "99+" else "$count",
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = Color.White,
+        )
     }
 }
 

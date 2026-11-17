@@ -31,6 +31,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -46,8 +47,13 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import kotlinx.coroutines.launch
 
-/** The tabs once connected: the dashboard first, as it decides what the others are for, then choosing sensors and actions, and their order */
-private enum class HaTab(val label: String) { Home("Home Tab"), Dashboard("HA Tab"), Sensors("Sensors"), Actions("Actions"), Order("Order") }
+/**
+ * The tabs once connected: the dashboard first, as it decides what the others are for, then
+ * choosing sensors and actions, and their order, then the name this TV has in Home Assistant
+ */
+private enum class HaTab(val label: String) {
+    Home("Home Tab"), Dashboard("HA Tab"), Sensors("Sensors"), Actions("Actions"), Order("Order"), Device("Device")
+}
 
 /**
  * Home Assistant settings, in two steps: the address and how to log in (username and password, or
@@ -58,7 +64,9 @@ private enum class HaTab(val label: String) { Home("Home Tab"), Dashboard("HA Ta
  * Assistant's dashboards instead (see [parseDashboard]). Once set up, it opens on the second step, connecting with the
  * saved login; if that fails, it goes back to logging in. The password isn't kept: logging in gives
  * the TV a refresh token, which shows in the Home Assistant profile and is ended when it's
- * replaced, or on Log out.
+ * replaced, or on Log out. The Device tab names the TV for its own notifications ([setUpPush]):
+ * [initialDeviceName] is the one chosen, empty for the default; [pushTarget] and [pushError] say
+ * where its registration stands with the Home Assistant at [pushServer].
  */
 @OptIn(ExperimentalTvMaterial3Api::class) // FilterChip
 @Composable
@@ -68,8 +76,19 @@ fun HomeAssistantDialog(
     initialEntities: List<String>,
     initialTopBar: List<String>,
     initialDisplay: HaDisplay,
+    initialDeviceName: String,
+    pushTarget: String?,
+    pushError: String?,
+    pushServer: String,
     loginRejected: Boolean,
-    onSave: (server: HaServer, username: String, entities: List<String>, topBar: List<String>, display: HaDisplay) -> Unit,
+    onSave: (
+        server: HaServer,
+        username: String,
+        entities: List<String>,
+        topBar: List<String>,
+        display: HaDisplay,
+        deviceName: String,
+    ) -> Unit,
     onLogOut: () -> Unit,
     onDiscardLogin: (HaServer) -> Unit,
     onDismiss: () -> Unit,
@@ -112,6 +131,7 @@ fun HomeAssistantDialog(
     // The Order tab's row being moved, if any
     var movingKey by remember { mutableStateOf<String?>(null) }
     var sensorQuery by remember { mutableStateOf("") }
+    var deviceName by remember { mutableStateOf(initialDeviceName) }
     var actionQuery by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -120,6 +140,7 @@ fun HomeAssistantDialog(
     val passwordField = remember { FocusRequester() }
     val connectButton = remember { FocusRequester() }
     val closeButton = remember { FocusRequester() }
+    val saveButton = remember { FocusRequester() }
     val sensorSearch = remember { FocusRequester() }
     val actionSearch = remember { FocusRequester() }
     // To come back to the item last on, from the top row
@@ -129,6 +150,7 @@ fun HomeAssistantDialog(
     val dashboardFocus = remember { ListFocus() }
     val homeFocus = remember { ListFocus() }
     val orderFocus = remember { ListFocus() }
+    val deviceFocus = remember { ListFocus() }
     // Without a password, the saved login is used (if it's for this username)
     val reuseLogin = password.isEmpty() && refreshToken.isNotEmpty() && username.trim() == loginUsername
     val canConnect = normalizeHaUrl(url) != null && when {
@@ -378,18 +400,19 @@ fun HomeAssistantDialog(
 
     TopDialog(
         title = "Home Assistant",
-        // Room for its five tabs, Log out, Save and the X
-        width = 720.dp,
+        // Room for its six tabs, Log out, Save and the X
+        width = 800.dp,
         onDismiss = onDismiss,
         tabs = HaTab.entries.map { DialogTab(it.label, selected = it == tab) { tab = it } },
         buttons = listOf(
             logOutButton,
-            DialogButton("Save", primary = true) {
+            DialogButton("Save", primary = true, focus = saveButton) {
                 // Drops entities that no longer exist
                 val ids = entities.map { it.id }.toSet()
                 val chosen = selected.filter { it in ids }
                 onSave(server, if (server.refreshToken.isEmpty()) "" else loginUsername, chosen, topBar.filter { it in chosen },
                     HaDisplay(dashboard, bottomRow, sectionColumns, homeDashboard, homeColumns),
+                    deviceName.trim(),
                 )
                 unsavedLogin = null
                 onDismiss()
@@ -403,13 +426,14 @@ fun HomeAssistantDialog(
                 HaTab.Order -> orderFocus.currentOrNull(orderRows.filter { it.focusable }.map { it.key })
                 HaTab.Dashboard -> dashboardFocus.currentOrNull(listOf(MY_SELECTION) + boards.map { it.first.key } + BOTTOM_ROW + SECTION_COLUMNS)
                 HaTab.Home -> homeFocus.currentOrNull(listOf(MY_SELECTION) + boards.map { it.first.key } + SECTION_COLUMNS)
+                HaTab.Device -> deviceFocus.currentOrNull(listOf(DEVICE_NAME))
             }
         },
         searchFocus = {
             when (tab) {
                 HaTab.Sensors -> sensorSearch
                 HaTab.Actions -> actionSearch
-                HaTab.Order, HaTab.Dashboard, HaTab.Home -> null
+                HaTab.Order, HaTab.Dashboard, HaTab.Home, HaTab.Device -> null
             }
         },
         hint = when (tab) {
@@ -421,7 +445,7 @@ fun HomeAssistantDialog(
                 movingKey != null -> "Up and down move it · OK keeps it there · Back cancels"
                 else -> "OK on a card's title moves the card, OK on an item moves it within its card"
             }
-            HaTab.Dashboard, HaTab.Home -> null
+            HaTab.Dashboard, HaTab.Home, HaTab.Device -> null
         },
     ) {
         when (tab) {
@@ -498,6 +522,15 @@ fun HomeAssistantDialog(
                 },
                 onCancel = { selected = it },
                 rowModifier = { key -> orderFocus.row(key).ringToTop() },
+            )
+            HaTab.Device -> DeviceName(
+                name = deviceName,
+                onNameChange = { deviceName = it },
+                // Only for the Home Assistant they're about, not another one logged in to here
+                pushTarget = pushTarget.takeIf { server.url == pushServer },
+                pushError = pushError.takeIf { server.url == pushServer },
+                onDone = { saveButton.requestFocus() },
+                fieldModifier = deviceFocus.row(DEVICE_NAME).ringToTop(),
             )
         }
         // On the first tab, on what's chosen
@@ -638,6 +671,54 @@ private fun LazyListScope.entitySection(
             }
         }
     }
+}
+
+// Device tab: its one field
+private const val DEVICE_NAME = "device name"
+
+/**
+ * The Device tab: the TV's name in Home Assistant, which names the action automations send its
+ * notifications with, as typed; then where its registration stands.
+ */
+@Composable
+private fun DeviceName(
+    name: String,
+    onNameChange: (String) -> Unit,
+    pushTarget: String?,
+    pushError: String?,
+    onDone: () -> Unit,
+    fieldModifier: Modifier,
+) {
+    val context = LocalContext.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val defaultName = remember { haDefaultDeviceName(context) }
+    TvTextField(
+        value = name,
+        onValueChange = onNameChange,
+        placeholder = defaultName,
+        keyboardType = KeyboardType.Text,
+        imeAction = ImeAction.Done,
+        onImeAction = {
+            keyboard?.hide()
+            onDone()
+        },
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).then(fieldModifier),
+    )
+    Text(
+        "Automations send to this TV with ${haNotifyAction(name.trim().ifEmpty { defaultName })}",
+        style = MaterialTheme.typography.bodySmall,
+        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp),
+    )
+    Text(
+        when {
+            pushError != null -> pushError
+            pushTarget != null -> "Registered with Home Assistant"
+            else -> "Not registered yet"
+        },
+        style = MaterialTheme.typography.bodySmall,
+        color = if (pushError != null) ErrorColor else LocalContentColor.current.copy(alpha = 0.7f),
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+    )
 }
 
 // Dashboard tab: the row for the sensors and actions chosen in the other tabs

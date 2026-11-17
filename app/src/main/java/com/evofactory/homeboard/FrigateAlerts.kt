@@ -586,6 +586,16 @@ fun SettingsPrompt(
 
 @Composable
 private fun AlertsMessage(text: String, modifier: Modifier, isError: Boolean = false) {
+    // An error in the middle, larger, under the disconnected icon: it's all the tab has to show
+    if (isError) {
+        Box(modifier.padding(horizontal = EdgePadding), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                MdiIcon("mdi:lan-disconnect", size = 48.dp, color = ErrorColor)
+                Text(text, style = MaterialTheme.typography.titleMedium, color = ErrorColor, textAlign = TextAlign.Center)
+            }
+        }
+        return
+    }
     Text(
         text,
         style = MaterialTheme.typography.bodyMedium,

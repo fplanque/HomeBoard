@@ -105,8 +105,17 @@ class HaConnection {
         missingDashboards.keys.retainAll(keys.toSet())
     }
 
-    // Home Assistant's notifications by id, for the Alerts tab
+    // Home Assistant's notifications by id, for the Notifications tab's Persistent column
     val notifications = mutableStateMapOf<String, HaNotification>()
+
+    // This TV's own notifications (see [setUpPush]): the action automations send them with, once
+    // registered (also while offline), why they can't come, and whether their channel is open
+    var pushTarget by mutableStateOf<String?>(null)
+        internal set
+    var pushError by mutableStateOf<String?>(null)
+        internal set
+    var pushConnected by mutableStateOf(false)
+        internal set
 
     // Weather forecasts by entity id
     val hourly = mutableStateMapOf<String, List<HaForecast>>()
@@ -176,19 +185,23 @@ class HaConnection {
 }
 
 /**
- * Follows [entityIds] and Home Assistant's notifications on [server]. Connected only while the launcher is on screen; reconnects on
+ * Follows [entityIds] and Home Assistant's notifications on [server], and receives this TV's own
+ * as [deviceName] (empty for the default, see [setUpPush]). Connected only while the launcher is on screen; reconnects on
  * its own, except when the token is rejected: then it waits for a new login or an app restart, so
  * a wrong login doesn't hammer Home Assistant. It also reads the [dashboards] (their keys, see
  * [HaDashboardInfo.key]) and follows their entities, and reconnects at once when one is saved in
  * Home Assistant, to show the new one.
  */
 @Composable
-fun rememberHaConnection(server: HaServer, entityIds: List<String>, dashboards: List<String>): HaConnection {
+fun rememberHaConnection(server: HaServer, entityIds: List<String>, dashboards: List<String>, deviceName: String): HaConnection {
     val connection = remember(server) { HaConnection() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val context = LocalContext.current
 
-    LaunchedEffect(server, entityIds, dashboards) {
+    LaunchedEffect(server, entityIds, dashboards, deviceName) {
         connection.keepDashboards(dashboards)
+        val prefs = LauncherPrefs(context)
+        connection.pushTarget = haPushTarget(prefs, server.url)
         if (!server.isSet) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             if (connection.status == HaStatus.TokenRejected) return@repeatOnLifecycle
@@ -209,7 +222,8 @@ fun rememberHaConnection(server: HaServer, entityIds: List<String>, dashboards: 
                             followForecast(id, "hourly") { connection.hourly[id] = it }
                             followForecast(id, "daily") { connection.daily[id] = it }
                         }
-                        followNotifications(connection.notifications)
+                        followNotifications(connection.notifications) { NotificationSound.play(context) }
+                        setUpPush(connection, prefs, context, haDeviceName(context, deviceName))
                         connection.session = this
                         connection.status = HaStatus.Connected
                         connection.connectedAt = System.currentTimeMillis()
@@ -221,9 +235,11 @@ fun rememberHaConnection(server: HaServer, entityIds: List<String>, dashboards: 
                         } finally {
                             connection.session = null
                             connection.connectedAt = null
+                            connection.pushConnected = false
                         }
                     }
                 } catch (e: HaException) {
+                    connection.pushConnected = false
                     connection.problem = e.message
                     connection.failedConnections++
                     if (e.tokenRejected) {
@@ -342,20 +358,51 @@ fun haStatusMessage(connection: HaConnection): String? = when (connection.status
  * [onClick], on release like elsewhere, if given.
  */
 @Composable
-fun Modifier.selectableTile(up: FocusRequester?, onClick: (() -> Unit)? = null): Modifier {
+fun Modifier.selectableTile(up: FocusRequester?, onClick: (() -> Unit)? = null): Modifier = selectableTile(up, onClick, null)
+
+/** Like [selectableTile], and holding OK [onLongClick]s instead: the release that follows does nothing */
+@Composable
+fun Modifier.selectableTile(up: FocusRequester?, onClick: (() -> Unit)?, onLongClick: (() -> Unit)?): Modifier {
     var focused by remember { mutableStateOf(false) }
+    // With a long press: OK pressed here (not on a tile since gone), and held long already
+    var pressed by remember { mutableStateOf(false) }
+    var held by remember { mutableStateOf(false) }
     val border = MaterialTheme.colorScheme.border
     return this
         .onFocusChanged { focused = it.isFocused }
         .focusProperties { if (up != null) this.up = up }
         .then(
-            if (onClick == null) {
-                Modifier
-            } else {
-                Modifier.onPreviewKeyEvent { event ->
+            when {
+                onClick == null -> Modifier
+                onLongClick == null -> Modifier.onPreviewKeyEvent { event ->
                     when (event.key) {
                         Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                             if (event.type == KeyEventType.KeyUp) onClick()
+                            true
+                        }
+                        else -> false
+                    }
+                }
+                else -> Modifier.onPreviewKeyEvent { event ->
+                    when (event.key) {
+                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                            when (event.type) {
+                                KeyEventType.KeyDown -> when {
+                                    event.nativeKeyEvent.repeatCount == 0 -> {
+                                        pressed = true
+                                        held = false
+                                    }
+                                    pressed && !held -> {
+                                        held = true
+                                        onLongClick()
+                                    }
+                                }
+                                KeyEventType.KeyUp -> {
+                                    if (pressed && !held) onClick()
+                                    pressed = false
+                                    held = false
+                                }
+                            }
                             true
                         }
                         else -> false

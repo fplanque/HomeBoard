@@ -45,8 +45,16 @@ private const val LOGIN_TIMEOUT_MS = 15_000L
 private const val CLIENT_ID = "https://www.evofactory.com/homeboard/"
 private const val REDIRECT_URI = "https://www.evofactory.com/homeboard/"
 
-/** Can't reach or log in to Home Assistant, the connection dropped, or a command failed. */
-class HaException(message: String, val tokenRejected: Boolean = false, cause: Throwable? = null) : Exception(message, cause) {
+/**
+ * Can't reach or log in to Home Assistant, the connection dropped, or a command failed. [code] is
+ * Home Assistant's error code for a failed command, e.g. "not_found".
+ */
+class HaException(
+    message: String,
+    val tokenRejected: Boolean = false,
+    cause: Throwable? = null,
+    val code: String? = null,
+) : Exception(message, cause) {
     init {
         AppLog.w("HomeAssistant", message, cause)
     }
@@ -334,7 +342,7 @@ fun haEntityType(entityId: String) = entityId.substringBefore('.').let { if (it 
 
 // The pings notice a server that vanished without closing the connection (e.g. Home Assistant
 // restarting, Wi-Fi gone)
-private val httpClient by lazy {
+internal val httpClient by lazy {
     OkHttpClient.Builder()
         .connectTimeout(COMMAND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         .pingInterval(30, TimeUnit.SECONDS)
@@ -391,7 +399,7 @@ suspend fun <T> haSession(server: HaServer, block: suspend HaSession.() -> T): T
     try {
         logIn(socket, incoming, token)
         return coroutineScope {
-            val session = HaSession(socket)
+            val session = HaSession(socket, baseUrl, token)
             // A dropped connection ends this loop with an HaException, which cancels the block
             val reader = launch { for (message in incoming) session.dispatch(message) }
             block(session).also { reader.cancel() }
@@ -418,7 +426,7 @@ private suspend fun logIn(socket: WebSocket, incoming: ReceiveChannel<JSONObject
     }
 }
 
-private fun describeFailure(baseUrl: String, t: Throwable, response: Response?): String = when {
+internal fun describeFailure(baseUrl: String, t: Throwable, response: Response?): String = when {
     response != null -> "No Home Assistant at $baseUrl (HTTP ${response.code})"
     t is UnknownHostException -> "Unknown address: $baseUrl"
     t is ConnectException || t is SocketTimeoutException -> "Can't reach Home Assistant at $baseUrl"
@@ -426,8 +434,11 @@ private fun describeFailure(baseUrl: String, t: Throwable, response: Response?):
     else -> "Connection lost: ${t.message ?: t.javaClass.simpleName}"
 }
 
-/** A logged-in connection, see [haSession]. Use it on the main thread only. */
-class HaSession internal constructor(private val socket: WebSocket) {
+/**
+ * A logged-in connection, see [haSession]. Use it on the main thread only. [accessToken] is the
+ * token it logged in with, also good for Home Assistant's REST API at [baseUrl] while it lasts.
+ */
+class HaSession internal constructor(private val socket: WebSocket, val baseUrl: String, internal val accessToken: String) {
     private var lastId = 0
     private val results = mutableMapOf<Int, CompletableDeferred<Any>>()
     private val subscriptions = mutableMapOf<Int, (JSONObject) -> Unit>()
@@ -536,9 +547,10 @@ class HaSession internal constructor(private val socket: WebSocket) {
 
     /**
      * Keeps [notifications] up to date with Home Assistant's notifications, by id, starting with
-     * the current ones. False if this Home Assistant doesn't offer them.
+     * the current ones, calling [onNew] when one is added later. False if this Home Assistant
+     * doesn't offer them.
      */
-    suspend fun followNotifications(notifications: MutableMap<String, HaNotification>): Boolean = try {
+    suspend fun followNotifications(notifications: MutableMap<String, HaNotification>, onNew: () -> Unit): Boolean = try {
         subscribe("persistent_notification/subscribe") { event ->
             val changed = event.optJSONObject("notifications") ?: return@subscribe
             val ids = changed.keys().asSequence().toList()
@@ -550,6 +562,8 @@ class HaSession internal constructor(private val socket: WebSocket) {
             // "current" has them all: those dismissed while disconnected go
             if (type == "current") notifications.keys.retainAll(ids.toSet())
             for (id in ids) changed.optJSONObject(id)?.let { notifications[id] = HaNotification(it) }
+            // "added", or "updated" when one is created again under its id: unread again
+            if (type != "current" && ids.isNotEmpty()) onNew()
         }
         true
     } catch (_: HaException) {
@@ -661,8 +675,13 @@ class HaSession internal constructor(private val socket: WebSocket) {
                 if (message.optBoolean("success")) {
                     result.complete(message.opt("result") ?: JSONObject.NULL)
                 } else {
-                    val error = message.optJSONObject("error")?.optString("message")
-                    result.completeExceptionally(HaException(error ?: "Home Assistant reported an error"))
+                    val error = message.optJSONObject("error")
+                    result.completeExceptionally(
+                        HaException(
+                            error?.string("message") ?: "Home Assistant reported an error",
+                            code = error?.string("code"),
+                        ),
+                    )
                 }
             }
             "event" -> subscriptions[id]?.invoke(message.getJSONObject("event"))

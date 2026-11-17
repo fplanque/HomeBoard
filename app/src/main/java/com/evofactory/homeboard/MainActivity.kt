@@ -83,6 +83,8 @@ class MainActivity : ComponentActivity() {
     private var tab by mutableStateOf(HomeTab.Home)
     private var haDialogOpen by mutableStateOf(false)
     private var haServer by mutableStateOf(HaServer(""))
+    // The device name chosen for Home Assistant's notifications; empty for the default
+    private var haDeviceNameChosen by mutableStateOf("")
     // Everything on the Assistant tab in its order, and the actions also in the top bar
     private var haEntities by mutableStateOf(emptyList<String>())
     private var haTopBar by mutableStateOf(emptyList<String>())
@@ -112,6 +114,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         HaAlertReads.load(this)
+        HaPushInbox.load(this)
         // Last time's list: the tiles and the selection are there from the first frame
         installed = prefs.installedApps.ifEmpty { null }
         order = prefs.order
@@ -126,6 +129,7 @@ class MainActivity : ComponentActivity() {
         minimizeVideoStreams = prefs.minimizeVideoStreams
         selectedCamera = prefs.selectedCamera
         haServer = HaServer(prefs.haUrl, prefs.haToken, prefs.haRefreshToken)
+        haDeviceNameChosen = prefs.haDeviceName
         haEntities = prefs.haEntities
         haTopBar = prefs.haTopBar
         haDisplay = prefs.haDisplay
@@ -179,7 +183,7 @@ class MainActivity : ComponentActivity() {
                     }
                     // The top bar's, in their order on the Assistant tab, which has them all
                     val actions = remember(haEntities, haTopBar) { haEntities.filter { it in haTopBar }.take(MAX_HA_ACTIONS) }
-                    val haConnection = rememberHaConnection(haServer, haEntities, haDisplay.dashboards)
+                    val haConnection = rememberHaConnection(haServer, haEntities, haDisplay.dashboards, haDeviceNameChosen)
                     // The Alerts tab goes with the login
                     LaunchedEffect(haServer.isSet) { if (!haServer.isSet && tab == HomeTab.HaAlerts) tab = HomeTab.Home }
                     val sideContent = haServer.isSet
@@ -313,7 +317,7 @@ class MainActivity : ComponentActivity() {
                             alertsTabFocus = alertsTabFocus,
                             assistantTabFocus = assistantTabFocus,
                             haAlertsTabFocus = haAlertsTabFocus,
-                            haAlertCount = HaAlertReads.unreadCount(haConnection.notifications.values),
+                            haAlertCount = HaAlertReads.unreadCount(haConnection.notifications.values) + HaPushInbox.unread,
                             onHomeTabSelected = { homeTabSelected = it },
                             // Part of the debug info
                             showFreeMemory = DebugOverlay.shown,
@@ -649,8 +653,12 @@ class MainActivity : ComponentActivity() {
                             initialEntities = haEntities,
                             initialTopBar = haTopBar,
                             initialDisplay = haDisplay,
+                            initialDeviceName = haDeviceNameChosen,
+                            pushTarget = haConnection.pushTarget,
+                            pushError = haConnection.pushError,
+                            pushServer = haServer.url,
                             loginRejected = haConnection.status == HaStatus.TokenRejected,
-                            onSave = { server, username, entities, topBar, display ->
+                            onSave = { server, username, entities, topBar, display, deviceName ->
                                 // A replaced username-and-password login is ended in Home Assistant
                                 if (haServer.refreshToken != server.refreshToken) revokeHaLogin(haServer)
                                 haServer = server
@@ -661,6 +669,8 @@ class MainActivity : ComponentActivity() {
                                 saveHaChoice(entities, topBar)
                                 haDisplay = display
                                 prefs.haDisplay = display
+                                haDeviceNameChosen = deviceName
+                                prefs.haDeviceName = deviceName
                             },
                             onLogOut = ::logOutOfHa,
                             onDiscardLogin = ::revokeHaLogin,

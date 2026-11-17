@@ -258,6 +258,9 @@ private fun LineChart(chart: Chart, start: Long, end: Long, labelWidth: Dp) {
             listOf(inset, size.height / 2, size.height - inset).forEach { lineY ->
                 drawLine(grid, Offset(0f, lineY), Offset(size.width, lineY), strokeWidth = 1.dp.toPx())
             }
+            midnights(start, end).forEach { midnight ->
+                drawLine(grid, Offset(x(midnight), 0f), Offset(x(midnight), size.height), strokeWidth = 1.dp.toPx())
+            }
             lines.forEach { (color, points) ->
                 val path = Path()
                 var drawing = false
@@ -314,7 +317,24 @@ private fun TimelineBar(points: List<HaHistoryPoint>, start: Long, end: Long, tr
                     )
                 }
             }
+            // Dark, to show on the states' colors
+            midnights(start, end).forEach { midnight ->
+                drawLine(Color.Black.copy(alpha = 0.35f), Offset(x(midnight), 0f), Offset(x(midnight), size.height), strokeWidth = 1.dp.toPx())
+            }
         }
+    }
+}
+
+/** The midnights between [start] and [end], in the TV's time zone, for the graphs' vertical grid lines */
+private fun midnights(start: Long, end: Long): List<Long> {
+    val zone = java.time.ZoneId.systemDefault()
+    var day = java.time.Instant.ofEpochMilli(start).atZone(zone).toLocalDate().plusDays(1)
+    val result = mutableListOf<Long>()
+    while (true) {
+        val midnight = day.atStartOfDay(zone).toInstant().toEpochMilli()
+        if (midnight >= end) return result
+        result += midnight
+        day = day.plusDays(1)
     }
 }
 
