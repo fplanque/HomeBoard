@@ -563,7 +563,10 @@ class HaSession internal constructor(private val socket: WebSocket, val baseUrl:
             if (type == "current") notifications.keys.retainAll(ids.toSet())
             for (id in ids) changed.optJSONObject(id)?.let { notifications[id] = HaNotification(it) }
             // "added", or "updated" when one is created again under its id: unread again
-            if (type != "current" && ids.isNotEmpty()) onNew()
+            if (type != "current" && ids.isNotEmpty()) {
+                AppLog.i("HaAlerts", "Persistent notification $type: ${ids.joinToString()}")
+                onNew()
+            }
         }
         true
     } catch (_: HaException) {

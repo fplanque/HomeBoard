@@ -12,6 +12,10 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -26,12 +30,14 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -99,6 +105,14 @@ private const val SOCKET_LAST_RETRY_MS = 300_000L
 private const val ALERTS_UNREACHABLE_RETRY_MS = 5_000L
 
 private const val CLIP_PROGRESS_INTERVAL_MS = 200L
+private val CLIP_SPEEDS = listOf(1f, 2f, 4f)
+// One press of Left or Right in seek mode: one of Frigate's HLS segments
+private const val CLIP_SEEK_STEP_MS = 10_000L
+// Held, each key repeat (about every 50 ms) moves a 60th of the clip, at least this
+private const val CLIP_HOLD_STEPS = 60L
+private const val CLIP_HOLD_STEP_MIN_MS = 500L
+// In seek mode, this close to the start or the end, Left or Right opens the next clip instead
+private const val CLIP_EDGE_MS = 1_000L
 private val CLIP_PROGRESS_HEIGHT = 6.dp
 
 /**
@@ -462,6 +476,7 @@ fun FrigateAlertsRow(
 ) {
     val items = feed.rowAlerts
     val listState = rememberLazyListState()
+    ScrollBackOnHomePress(listState)
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
     var focusedId by remember { mutableStateOf<String?>(null) }
     var focusedIndex by remember { mutableIntStateOf(0) }
@@ -650,7 +665,12 @@ private fun alertTime(alert: FrigateAlert): String {
     return if (alert.endTime == null) "$time · going on" else time
 }
 
-/** An alert's clip, full screen, with its sound if it was recorded. OK pauses, left opens the newer alert and right the older one, Back closes. */
+/**
+ * An alert's clip, full screen, with its sound if it was recorded. Left opens the newer alert and
+ * right the older one, Back closes. OK or Up opens seek mode: there OK pauses and plays, Left and
+ * Right move the play head 10 s and the clip goes there, holding them moves it on until they're let
+ * go, and Back or Down leaves it. ⏩ and ⏪ change the speed, 1×, 2× or 4×, and ⏯ pauses, in either.
+ */
 @OptIn(UnstableApi::class)
 @Composable
 private fun ClipPlayer(
@@ -667,6 +687,11 @@ private fun ClipPlayer(
     var ended by remember { mutableStateOf(false) }
     // Until the clip's first picture, black hides the last picture of the alert before
     var showingVideo by remember { mutableStateOf(false) }
+    var seeking by remember { mutableStateOf(false) }
+    // Where Left or Right holds the play head, in ms, until the key is let go and the clip goes there
+    var head by remember { mutableStateOf<Long?>(null) }
+    var speed by remember { mutableFloatStateOf(1f) }
+    var playing by remember { mutableStateOf(true) }
     val focus = remember { FocusRequester() }
     val frame = remember { AspectRatioFrameLayout(context).apply { resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT } }
     val video = remember {
@@ -693,6 +718,8 @@ private fun ClipPlayer(
         AppLog.i("FrigateClip", "${alert.camera} ${alert.id}: opening, minimize streams ${if (minimizeStreams) "on" else "off"}")
         ended = false
         showingVideo = false
+        seeking = false
+        head = null
         // The cameras stop for the clip, but on older TVs their decoders are only free once their
         // players have finished releasing, which can take longer than Media3 waits
         if (minimizeStreams) playerWatch.awaitOthersGone { status = "Waiting for other decoders to release…" }
@@ -718,6 +745,10 @@ private fun ClipPlayer(
                 showingVideo = true
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                playing = playWhenReady
+            }
+
             override fun onVideoSizeChanged(size: VideoSize) {
                 if (size.width > 0 && size.height > 0) frame.setAspectRatio(size.width.toFloat() / size.height)
             }
@@ -732,7 +763,28 @@ private fun ClipPlayer(
     }
     LifecycleStartEffect(player) { onStopOrDispose { player.pause() } }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    fun leaveSeekMode() {
+        seeking = false
+        head = null
+        AppLog.i("FrigateClip", "${alert.id}: seek mode off")
+    }
+    fun togglePlay() {
+        if (ended) player.seekTo(0)
+        player.playWhenReady = ended || !player.playWhenReady
+    }
+    fun changeSpeed(step: Int) {
+        val next = CLIP_SPEEDS.getOrElse(CLIP_SPEEDS.indexOf(speed) + step) { return }
+        speed = next
+        player.setPlaybackSpeed(next)
+        AppLog.i("FrigateClip", "${alert.id}: speed ${next.toInt()}×")
+    }
+
+    CloseOnHomePress(onDismiss)
+    Dialog(
+        // Back leaves seek mode first
+        onDismissRequest = { if (seeking) leaveSeekMode() else onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         LaunchedEffect(Unit) { focus.requestFocus() }
         Box(
             modifier = Modifier
@@ -741,18 +793,62 @@ private fun ClipPlayer(
                 .focusRequester(focus)
                 .onPreviewKeyEvent { event ->
                     val down = event.type == KeyEventType.KeyDown
+                    val first = down && event.nativeKeyEvent.repeatCount == 0
                     when (event.key) {
                         // On release, like Back
-                        Key.Escape -> { if (!down) onDismiss(); true }
+                        Key.Escape -> { if (!down) { if (seeking) leaveSeekMode() else onDismiss() }; true }
                         Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                             if (!down) {
-                                if (ended) player.seekTo(0)
-                                player.playWhenReady = ended || !player.playWhenReady
+                                if (seeking || ended) togglePlay() else {
+                                    seeking = true
+                                    AppLog.i("FrigateClip", "${alert.id}: seek mode on")
+                                }
                             }
                             true
                         }
-                        Key.DirectionLeft -> { if (down) newer?.let(onOpen); true }
-                        Key.DirectionRight -> { if (down) older?.let(onOpen); true }
+                        Key.DirectionUp -> {
+                            if (first && !seeking) {
+                                seeking = true
+                                AppLog.i("FrigateClip", "${alert.id}: seek mode on")
+                            }
+                            true
+                        }
+                        Key.DirectionDown -> { if (first && seeking) leaveSeekMode(); true }
+                        Key.DirectionLeft, Key.DirectionRight -> {
+                            val forward = event.key == Key.DirectionRight
+                            val length = player.duration.takeIf { it != C.TIME_UNSET && it > 0 }
+                            val next = if (forward) older else newer
+                            val at = head ?: player.currentPosition
+                            // Nothing left to seek that way: a fresh press opens the next clip, as outside seek mode.
+                            // A held key stops at the end instead of running on into other clips.
+                            val atEdge = if (forward) ended || (length != null && at >= length - CLIP_EDGE_MS) else at <= CLIP_EDGE_MS
+                            when {
+                                !seeking -> if (down) next?.let(onOpen)
+                                first && atEdge && next != null -> {
+                                    AppLog.i("FrigateClip", "${alert.id}: at the ${if (forward) "end" else "start"} in seek mode, opening the ${if (forward) "older" else "newer"} clip")
+                                    onOpen(next)
+                                }
+                                length == null -> Unit
+                                // A press moves 10 s; held, every repeat moves on, crossing the clip in about 3 s
+                                down -> {
+                                    val step = if (first) CLIP_SEEK_STEP_MS else maxOf(CLIP_HOLD_STEP_MIN_MS, length / CLIP_HOLD_STEPS)
+                                    head = ((head ?: player.currentPosition) + if (forward) step else -step).coerceIn(0L, length)
+                                }
+                                else -> head?.let { target ->
+                                    head = null
+                                    AppLog.i("FrigateClip", "${alert.id}: seek to ${target / 1000.0} s of ${length / 1000.0}")
+                                    player.seekTo(target)
+                                    // Again from there, if it had ended
+                                    player.playWhenReady = player.playWhenReady || ended
+                                }
+                            }
+                            true
+                        }
+                        Key.MediaFastForward -> { if (first) changeSpeed(1); true }
+                        Key.MediaRewind -> { if (first) changeSpeed(-1); true }
+                        Key.MediaPlayPause -> { if (first) togglePlay(); true }
+                        Key.MediaPlay -> { if (first && (!player.playWhenReady || ended)) togglePlay(); true }
+                        Key.MediaPause -> { if (first) player.playWhenReady = false; true }
                         else -> false
                     }
                 }
@@ -775,14 +871,65 @@ private fun ClipPlayer(
                 Modifier.align(Alignment.TopStart).padding(EdgePadding),
             )
             status?.let { ClipLabel(it) }
+            if (status == null && showingVideo && !playing && !ended) {
+                MdiIcon("mdi:play", size = 72.dp, color = Color.White)
+            }
             // Clips always play on the TV's hardware video pipeline
             if (DebugOverlay.shown) PipelineLabel(gpu = false, Modifier.align(Alignment.TopEnd).padding(EdgePadding))
-            if (newer != null) SwitchChevron("mdi:chevron-left", Modifier.align(Alignment.CenterStart))
-            if (older != null) SwitchChevron("mdi:chevron-right", Modifier.align(Alignment.CenterEnd))
-            if (ended) NotLiveMark(Modifier.align(Alignment.BottomEnd).padding(EdgePadding), size = 36.dp)
-            if (showingVideo) ClipProgress(player, alert, Modifier.align(Alignment.BottomStart))
+            // In seek mode, Left and Right move the play head instead
+            if (newer != null && !seeking) SwitchChevron("mdi:chevron-left", Modifier.align(Alignment.CenterStart))
+            if (older != null && !seeking) SwitchChevron("mdi:chevron-right", Modifier.align(Alignment.CenterEnd))
+            Column(Modifier.align(Alignment.BottomStart).fillMaxWidth(), horizontalAlignment = Alignment.End) {
+                if (speed != 1f) {
+                    ClipLabel("${speed.toInt()}×", Modifier.padding(horizontal = EdgePadding, vertical = 12.dp))
+                }
+                if (ended && !seeking) NotLiveMark(Modifier.padding(EdgePadding), size = 36.dp)
+                if (showingVideo) {
+                    if (seeking) ClipSeekBar(player, alert, head) else ClipProgress(player, alert)
+                }
+            }
         }
     }
+}
+
+/** Seek mode's bar along the bottom: the time, the play head, and the clip's length. [head] is where Left or Right holds it, else it's where the clip is. */
+@Composable
+private fun ClipSeekBar(player: Player, alert: FrigateAlert, head: Long?, modifier: Modifier = Modifier) {
+    val position by produceState(player.currentPosition to player.duration, player, alert.id) {
+        while (true) {
+            value = player.currentPosition to player.duration
+            delay(CLIP_PROGRESS_INTERVAL_MS)
+        }
+    }
+    val length = position.second.takeIf { it != C.TIME_UNSET && it > 0 } ?: 0L
+    // Asked now, not taken from the last poll: once a key is let go, the poll still had the place from
+    // before the seek, and the head flashed back there before jumping to where it was let go
+    val shown = head ?: player.currentPosition
+    val fraction = if (length > 0) (shown.toFloat() / length).coerceIn(0f, 1f) else 0f
+    val digits = MaterialTheme.typography.titleMedium.copy(color = Color.White, fontFeatureSettings = "tnum")
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f))))
+            .padding(start = EdgePadding, end = EdgePadding, top = 48.dp, bottom = EdgePadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text(clipTime(shown), style = digits, modifier = Modifier.widthIn(min = 56.dp))
+        BoxWithConstraints(Modifier.weight(1f).height(24.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.fillMaxWidth().height(6.dp).background(Color.White.copy(alpha = 0.25f), RoundedCornerShape(3.dp)))
+            Box(Modifier.fillMaxWidth(fraction).height(6.dp).background(Color.White, RoundedCornerShape(3.dp)))
+            Box(Modifier.offset(x = maxWidth * fraction - 11.dp).size(22.dp).background(Color.White, CircleShape))
+        }
+        Text(clipTime(length), style = digits, textAlign = TextAlign.End, modifier = Modifier.widthIn(min = 56.dp))
+    }
+}
+
+/** "0:12", "1:02:03" */
+private fun clipTime(ms: Long): String {
+    val total = (ms / 1000).coerceAtLeast(0)
+    val (h, m, s) = Triple(total / 3600, total / 60 % 60, total % 60)
+    return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
 }
 
 /** How far the clip has played, along the bottom of the screen */
@@ -800,8 +947,8 @@ private fun ClipProgress(player: Player, alert: FrigateAlert, modifier: Modifier
 }
 
 /**
- * 0 to 1. Frigate streams its clips as they're made, so the player usually can't know how long they
- * are: then it's how long the alert lasted, up to now if it's still going on.
+ * 0 to 1. Until the player knows the clip's length, it's how long the alert lasted, up to now if
+ * it's still going on.
  */
 private fun clipProgress(player: Player, alert: FrigateAlert): Float {
     if (player.playbackState == Player.STATE_ENDED) return 1f

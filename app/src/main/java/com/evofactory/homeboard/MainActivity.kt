@@ -1,6 +1,7 @@
 package com.evofactory.homeboard
 
 import android.os.Bundle
+import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -27,6 +28,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -173,13 +175,34 @@ class MainActivity : ComponentActivity() {
                     // Back never leaves the launcher, it moves the selection: the top bar to Home,
                     // anything else to the first tile, and the first tile to the cog. Without the
                     // tiles, anything below the top bar goes to the Assistant tab.
-                    BackHandler {
-                        when {
-                            topBarSelected && !homeTabSelected -> runCatching { homeTabFocus.requestFocus() }
-                            !bottomShown -> if (!topBarSelected) runCatching { assistantTabFocus.requestFocus() }
-                            firstTileSelected -> runCatching { cogFocus.requestFocus() }
-                            else -> goToFirstTile++
+                    fun backStep() {
+                        // Before the step: moving the selection changes them at once
+                        val was = "top bar $topBarSelected, Home tab $homeTabSelected, first tile $firstTileSelected"
+                        val step = when {
+                            topBarSelected && !homeTabSelected -> "top bar → Home tab".also { runCatching { homeTabFocus.requestFocus() } }
+                            !bottomShown -> if (!topBarSelected) "cards → Assistant tab".also { runCatching { assistantTabFocus.requestFocus() } } else "Assistant tab: stays"
+                            firstTileSelected -> "first tile → cog".also { runCatching { cogFocus.requestFocus() } }
+                            else -> "→ first tile".also { goToFirstTile++ }
                         }
+                        AppLog.i("Back", "$step ($was)")
+                    }
+                    BackHandler { backStep() }
+                    // Home pressed in HomeBoard: what's open closes by itself (CloseOnHomePress), then the Home tab,
+                    // scrolled back to its start, with the selection on the tab, as with the red button. With all
+                    // that in place already, it moves the selection as Back does.
+                    SideEffect { HomePress.onHomeTab = tab == HomeTab.Home }
+                    val homePressesAtStart = remember { HomePress.count }
+                    LaunchedEffect(HomePress.count) {
+                        if (HomePress.count == homePressesAtStart) return@LaunchedEffect
+                        if (HomePress.stepsLikeBack) {
+                            backStep()
+                            return@LaunchedEffect
+                        }
+                        tab = HomeTab.Home
+                        withFrameNanos { } // let the dialogs close and the Home tab lay out
+                        withFrameNanos { }
+                        runCatching { homeTabFocus.requestFocus() }
+                        HomePress.scrollBack()
                     }
                     // The top bar's, in their order on the Assistant tab, which has them all
                     val actions = remember(haEntities, haTopBar) { haEntities.filter { it in haTopBar }.take(MAX_HA_ACTIONS) }
@@ -878,6 +901,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        inFront = true
         // The home override may have switched itself off meanwhile
         updateReplaceHome()
         window.decorView.postDelayed(confirmStarted, 2_000)
@@ -899,6 +923,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         super.onPause()
+        inFront = false
+        leftFrontAt = SystemClock.elapsedRealtime()
         window.decorView.removeCallbacks(confirmStarted)
     }
 
@@ -923,6 +949,16 @@ class MainActivity : ComponentActivity() {
         /** Started properly and still alive; a crash takes the whole process, so this resets */
         @Volatile
         var running = false
+            private set
+
+        /** Resumed: the app in front. Its own dialogs and full screen pictures don't change this. */
+        @Volatile
+        var inFront = false
+            private set
+
+        /** When it last stopped being in front, in [SystemClock.elapsedRealtime] */
+        @Volatile
+        var leftFrontAt = 0L
             private set
     }
 }

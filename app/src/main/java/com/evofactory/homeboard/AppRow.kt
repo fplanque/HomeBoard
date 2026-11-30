@@ -115,15 +115,21 @@ internal fun LazyListState.slotOnScreen(key: Any): Int {
     return (tile.offset.toFloat() / (tile.size + layout.mainAxisItemSpacing)).roundToInt()
 }
 
+private const val TAG = "AppRow"
+
 /** Row scroll position, so it can be put back exactly after the row changes. */
 private data class ScrollPosition(val index: Int, val offset: Int)
 
 /**
  * Tile to focus once the row has updated. With [keep] the row is first put back at that scroll
  * position, so the selection stays in the same place on screen; otherwise the row scrolls only
- * if the tile is off screen.
+ * if the tile is off screen. Each request is a new one, even for the same tile: one equal to a
+ * request still pending changed nothing, so Back stopped reaching the first tile for good
+ * (2026-11-30).
  */
-private data class FocusRequest(val key: String, val keep: ScrollPosition? = null)
+private data class FocusRequest(val key: String, val keep: ScrollPosition? = null, val serial: Int = nextFocusRequest++)
+
+private var nextFocusRequest = 0
 
 /** Stands in for the tiles until the apps are known, with the selection already on the first one */
 @Composable
@@ -199,6 +205,7 @@ fun AppRow(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    ScrollBackOnHomePress(listState)
     val focusRequesters = remember { mutableMapOf<String, FocusRequester>() }
 
     var pendingFocus by remember { mutableStateOf(apps.firstOrNull()?.let { FocusRequest(it.key) }) }
@@ -254,7 +261,12 @@ fun AppRow(
                 listState.scrollToItem((index + tilesBeforeApps - FocusSlot).coerceAtLeast(0))
         }
         withFrameNanos { } // let the row lay out there, so the tile is composed and focusable
-        runCatching { focusRequesters[request.key]?.requestFocus() }
+        val requester = focusRequesters[request.key]
+        if (requester == null) {
+            AppLog.w(TAG, "No tile to select for ${request.key}")
+        } else {
+            runCatching { requester.requestFocus() }.onFailure { AppLog.w(TAG, "Couldn't select the tile ${request.key}", it) }
+        }
         pendingFocus = null
     }
 

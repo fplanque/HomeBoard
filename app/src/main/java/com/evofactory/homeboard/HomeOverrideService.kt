@@ -9,6 +9,7 @@ import android.content.SharedPreferences
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
@@ -30,6 +31,9 @@ private const val MAX_FAILED_LAUNCHES = 3
 private const val FAILED_LAUNCH_WINDOW_MS = 30_000L
 
 private const val CONNECT_CHECK_DELAY_MS = 1_500L
+
+// The stock home screen opening this soon after HomeBoard was in front: Home was pressed in HomeBoard
+private const val LEFT_FOR_HOME_MS = 1_500L
 
 /**
  * Optional "replace the home screen": the Home button opens this launcher instead of the TV's own
@@ -84,6 +88,10 @@ class HomeOverrideService : AccessibilityService() {
         if (event.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || !prefs.reopenAfterHome) return
         if (event.packageName?.toString() !in StockLaunchers) return
         if (event.className?.toString() !in homeActivities) return
+        // Without the Home button caught, only this tells that it was pressed in HomeBoard
+        val wasInFront = MainActivity.inFront ||
+            SystemClock.elapsedRealtime() - MainActivity.leftFrontAt < LEFT_FOR_HOME_MS
+        if (wasInFront && prefs.replaceHome) HomePress.press()
         bringLauncherBack()
     }
 
@@ -108,7 +116,20 @@ class HomeOverrideService : AccessibilityService() {
      */
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode != KeyEvent.KEYCODE_HOME || !prefs.catchHomeKey) return false
-        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled && !bringLauncherBack()) {
+        if (event.action != KeyEvent.ACTION_UP || event.isCanceled) return true
+        // HomeBoard already in front: back to its Home tab, closing what's open
+        if (MainActivity.inFront) {
+            HomePress.press()
+            return true
+        }
+        // HomeBoard's screensaver ends, and the launcher opens on its Home tab, whatever was under it
+        val screensaver = CameraScreensaver.showing
+        if (screensaver != null && prefs.replaceHome) {
+            AppLog.i(TAG, "Home pressed in the screensaver: ending it")
+            screensaver.finish()
+            HomePress.press(inLauncher = false)
+        }
+        if (!bringLauncherBack()) {
             // Override just switched off by the crash guard, or the launcher couldn't be opened:
             // do what Home normally does
             performGlobalAction(GLOBAL_ACTION_HOME)

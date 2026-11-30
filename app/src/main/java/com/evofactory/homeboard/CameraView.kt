@@ -442,6 +442,7 @@ fun PipelineLabel(gpu: Boolean, modifier: Modifier = Modifier) {
 @Composable
 private fun FullScreenWindow(onClose: () -> Unit, onCameraButton: (Int) -> Unit, onChannel: (Int) -> Unit, content: @Composable () -> Unit) {
     val focus = remember { FocusRequester() }
+    CloseOnHomePress(onClose)
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         LaunchedEffect(Unit) { focus.requestFocus() }
         Box(

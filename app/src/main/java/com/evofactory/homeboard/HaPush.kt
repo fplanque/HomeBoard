@@ -382,6 +382,10 @@ object HaPushInbox {
 object NotificationSound {
     private var lastPlayed = 0L
 
+    // Held until each has played: a MediaPlayer nothing refers to can be garbage collected while it
+    // prepares, and then plays nothing, without an error. No chime was ever heard on a TV (2026-11-30).
+    private val playing = mutableSetOf<MediaPlayer>()
+
     fun play(context: Context) {
         synchronized(this) {
             val now = SystemClock.elapsedRealtime()
@@ -389,6 +393,11 @@ object NotificationSound {
             lastPlayed = now
         }
         val player = MediaPlayer()
+        synchronized(playing) { playing += player }
+        fun done(mp: MediaPlayer) {
+            mp.release()
+            synchronized(playing) { playing -= mp }
+        }
         try {
             context.applicationContext.resources.openRawResourceFd(R.raw.notification).use { file ->
                 player.setAudioAttributes(
@@ -399,17 +408,20 @@ object NotificationSound {
                 )
                 player.setDataSource(file.fileDescriptor, file.startOffset, file.length)
             }
-            player.setOnPreparedListener { it.start() }
-            player.setOnCompletionListener { it.release() }
+            player.setOnPreparedListener {
+                AppLog.i(TAG, "Notification chime playing")
+                it.start()
+            }
+            player.setOnCompletionListener { done(it) }
             player.setOnErrorListener { mp, what, extra ->
                 AppLog.w(TAG, "The notification chime failed to play: MediaPlayer error $what, extra $extra")
-                mp.release()
+                done(mp)
                 true
             }
             player.prepareAsync()
         } catch (e: Exception) {
             AppLog.w(TAG, "Can't play the notification chime", e)
-            player.release()
+            done(player)
         }
     }
 }

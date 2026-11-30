@@ -190,6 +190,7 @@ fun TopDialog(
     val firstButton = buttons.indexOfFirst { it.enabled }
     val firstTop = tabFocus.firstOrNull() ?: buttons.getOrNull(firstButton)?.let(::focusOf) ?: close
 
+    CloseOnHomePress(onDismiss)
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             modifier = Modifier

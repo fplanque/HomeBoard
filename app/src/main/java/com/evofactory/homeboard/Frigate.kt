@@ -544,16 +544,18 @@ class FrigateClient(private val server: FrigateServer) {
     }
 
     /**
-     * An export's own file, or what was recorded during the alert or detection, with [padding] before
-     * and after it (Frigate dialog), never past now. Frigate's review times are the activity alone, so
-     * a clip cut to them starts and ends too tight.
+     * An export's own file, or Frigate's HLS of what was recorded during the alert or detection, with
+     * [padding] before and after it (Frigate dialog), never past now. Frigate's review times are the
+     * activity alone, so a clip cut to them starts and ends too tight. HLS, not Frigate's `clip.mp4`:
+     * Frigate pipes that out of ffmpeg as it's made, a fragmented MP4 with no index, in which Media3
+     * can't seek. The HLS is 10 s segments that start on keyframes, so a seek fetches only its segment.
      */
     fun clipUrl(alert: FrigateAlert, padding: FrigateCapture): String {
         alert.videoPath?.let { return server.url + it }
         val now = System.currentTimeMillis() / 1000.0
         val start = floor(alert.startTime - padding.pre).toLong()
         val end = ceil(alert.endTime?.let { minOf(it + padding.post, now) } ?: now).toLong()
-        return "${server.url}/api/${alert.camera}/start/$start/end/$end/clip.mp4"
+        return "${server.url}/vod/${alert.camera}/start/$start/end/$end/index.m3u8"
     }
 
     private fun clipRange(alert: FrigateAlert): Pair<Long, Long> =

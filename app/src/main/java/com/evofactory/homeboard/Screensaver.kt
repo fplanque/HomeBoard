@@ -118,17 +118,26 @@ class CameraScreensaver : DreamService(), LifecycleOwner, SavedStateRegistryOwne
     override fun onDreamingStarted() {
         super.onDreamingStarted()
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+        showing = this
     }
 
     override fun onDreamingStopped() {
+        if (showing === this) showing = null
         lifecycleRegistry.currentState = Lifecycle.State.CREATED
         AppLog.i(TAG, "Stopped")
         super.onDreamingStopped()
     }
 
     override fun onDestroy() {
+        if (showing === this) showing = null
         lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
         super.onDestroy()
+    }
+
+    companion object {
+        /** Showing right now; it runs in the launcher's process, so the Home button helper can end it */
+        var showing: CameraScreensaver? = null
+            private set
     }
 }
 

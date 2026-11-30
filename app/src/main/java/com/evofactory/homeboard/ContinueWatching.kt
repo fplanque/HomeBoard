@@ -334,6 +334,7 @@ fun ContinueWatchingRow(
 ) {
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    ScrollBackOnHomePress(listState)
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
     var focusedKey by remember { mutableStateOf<String?>(null) }
     var focusedIndex by remember { mutableIntStateOf(0) }

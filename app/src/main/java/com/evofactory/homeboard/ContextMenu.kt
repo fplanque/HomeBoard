@@ -68,6 +68,7 @@ fun ContextMenu(
     initialIndex: Int = 0,
 ) {
     val rightMarginPx = with(LocalDensity.current) { EdgePadding.roundToPx() }
+    CloseOnHomePress(onDismiss)
     Popup(
         popupPositionProvider = remember(placement, rightMarginPx) { AnchoredMenuPosition(placement, rightMarginPx) },
         onDismissRequest = onDismiss,

@@ -262,6 +262,7 @@ fun HaAssistantTab(
             card.graphs.values.sumOf { 2 + it.entities.size }
     }
     val scroll = rememberScrollState()
+    ScrollBackOnHomePress(scroll)
     LaunchedEffect(viewIndex) { scroll.scrollTo(0) }
     // The card whose buttons the remote moves between, after OK on it; Back leaves it
     var entered by remember { mutableStateOf<String?>(null) }
@@ -430,6 +431,12 @@ private fun BoxWithConstraintsScope.SectionColumns(
     var first by remember(viewIndex) { mutableIntStateOf(0) }
     var selected by remember(viewIndex) { mutableStateOf<Int?>(null) }
     LaunchedEffect(viewIndex) { sideways.scrollTo(0) }
+    // Forgetting the column selected, or Down into it later wouldn't scroll it into view again
+    ScrollBackOnHomePress({ sideways.value == 0 }) {
+        selected = null
+        first = 0
+        sideways.animateScrollTo(0)
+    }
     LaunchedEffect(selected) {
         val index = selected ?: return@LaunchedEffect
         if (leading != null) {
@@ -500,6 +507,7 @@ private fun BoxWithConstraintsScope.SectionColumns(
                 }
                 key(item.key) {
                     val scroll = rememberScrollState()
+                    ScrollBackOnHomePress(scroll)
                     val window = with(density) {
                         CardWindow(scroll, viewHeight + (CardPeek + bottom.peek).roundToPx(), CardFadeTop.roundToPx(), bottom.clearance.roundToPx(), CardPeek.roundToPx())
                     }
@@ -688,6 +696,7 @@ private fun AssistantCard(
     val colors = MaterialTheme.colorScheme
     val shape = RoundedCornerShape(12.dp)
     val inner = rememberScrollState()
+    ScrollBackOnHomePress(inner)
     Column(
         modifier = Modifier
             .fillMaxWidth()

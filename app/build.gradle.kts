@@ -17,7 +17,7 @@ android {
         applicationId = "com.evofactory.homeboard"
         minSdk = 28 // Android 9
         targetSdk = 36
-        versionCode = 29
+        versionCode = 30
         versionName = "1.3.0"
         buildConfigField("long", "BUILD_TIME", "${System.currentTimeMillis()}L")
     }
@@ -61,6 +61,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
     implementation("androidx.media3:media3-exoplayer:1.11.1")
     implementation("androidx.media3:media3-exoplayer-rtsp:1.11.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
     implementation("androidx.media3:media3-datasource-okhttp:1.11.1")
     implementation("androidx.media3:media3-ui:1.11.1")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
