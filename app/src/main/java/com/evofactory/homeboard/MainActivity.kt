@@ -1,11 +1,17 @@
 package com.evofactory.homeboard
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.paint
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -41,6 +48,7 @@ import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -50,6 +58,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.SurfaceDefaults
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.BitmapPainter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -59,6 +68,8 @@ import kotlin.math.roundToInt
 // The panel next to the camera (Home Assistant or the other cameras) is at least this wide; it
 // also gets whatever width the camera leaves
 private val SidePanelWidth = 260.dp
+
+private const val TAG = "MainActivity"
 
 // App tiles from this 0-based slot on have the side panel above them, the earlier ones the camera
 private const val FIRST_SLOT_UNDER_PANEL = 3
@@ -77,6 +88,8 @@ class MainActivity : ComponentActivity() {
     private var clipsShown by mutableStateOf(FrigateKind.entries.toList())
     private var clipPadding by mutableStateOf(FrigateCapture(FrigateCapture.CLIP_DEFAULT_S.toDouble(), FrigateCapture.CLIP_DEFAULT_S.toDouble()))
     private var blackBackground by mutableStateOf(false)
+    // Address of the picture behind everything, empty for the plain colour
+    private var backgroundPicture by mutableStateOf("")
     // What the Clips tab shows
     private var clipsKind by mutableStateOf(FrigateKind.Alert)
     private var cameraGridMaxHardware by mutableIntStateOf(MAX_HARDWARE_DEFAULT)
@@ -126,6 +139,7 @@ class MainActivity : ComponentActivity() {
         clipsShown = prefs.clipsShown
         clipPadding = prefs.clipPadding
         blackBackground = prefs.blackBackground
+        backgroundPicture = prefs.backgroundPicture
         cameraGridMaxHardware = prefs.cameraGridMaxHardware
         DebugOverlay.shown = prefs.showDebugInfo
         minimizeVideoStreams = prefs.minimizeVideoStreams
@@ -142,10 +156,33 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = AppColorScheme) {
                 // HomeBoard settings › Background
+                val picture = rememberBackgroundPicture(backgroundPicture)
+                val painter = picture?.let { remember(it) { BitmapPainter(it) } }
                 Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    colors = if (blackBackground) SurfaceDefaults.colors(containerColor = Color.Black) else SurfaceDefaults.colors(),
+                    // The picture goes on before the Surface's own colour, which is then clear
+                    modifier = Modifier.fillMaxSize().then(
+                        if (painter == null) Modifier
+                        else Modifier
+                            .paint(painter, contentScale = ContentScale.Crop)
+                            .background(Color.Black.copy(alpha = PICTURE_SCRIM))
+                    ),
+                    colors = when {
+                        painter != null -> SurfaceDefaults.colors(containerColor = Color.Transparent)
+                        blackBackground -> SurfaceDefaults.colors(containerColor = Color.Black)
+                        else -> SurfaceDefaults.colors()
+                    },
                 ) {
+                    val pickPicture = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                        if (uri != null) {
+                            // Without this the address stops working at the next restart
+                            runCatching {
+                                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            dropBackgroundPicture()
+                            backgroundPicture = uri.toString()
+                            prefs.backgroundPicture = backgroundPicture
+                        }
+                    }
                     val all = installed
                     val visible = remember(all, order, hidden) { all?.let { arrange(it, order, hidden) } }
                     val hiddenApps = remember(all, hidden) {
@@ -748,6 +785,19 @@ class MainActivity : ComponentActivity() {
                             onBlackBackgroundChange = {
                                 blackBackground = it
                                 prefs.blackBackground = it
+                                // Gray and Black are the plain backgrounds: either drops the picture
+                                dropBackgroundPicture()
+                                backgroundPicture = ""
+                                prefs.backgroundPicture = ""
+                            },
+                            backgroundPicture = backgroundPicture.isNotEmpty(),
+                            onPickBackgroundPicture = {
+                                try {
+                                    pickPicture.launch(arrayOf("image/*"))
+                                } catch (e: ActivityNotFoundException) {
+                                    AppLog.w(TAG, "No picker for a background picture", e)
+                                    Toast.makeText(this@MainActivity, "This TV has nothing to pick a picture with", Toast.LENGTH_LONG).show()
+                                }
                             },
                             onDismiss = { launcherSettingsOpen = false },
                         )
@@ -795,6 +845,14 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Ends the login; the address, username and chosen entities stay for logging in again */
+    /** Gives back the lasting read permission of the picture chosen before, if there was one */
+    private fun dropBackgroundPicture() {
+        if (backgroundPicture.isEmpty()) return
+        runCatching {
+            contentResolver.releasePersistableUriPermission(Uri.parse(backgroundPicture), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
     private fun logOutOfHa() {
         revokeHaLogin(haServer)
         haServer = HaServer(haServer.url)

@@ -211,6 +211,15 @@ class LauncherPrefs(context: Context) {
         get() = prefs.getBoolean("black_background", false)
         set(value) = prefs.edit { putBoolean("black_background", value) }
 
+    /**
+     * A picture behind everything instead of the plain colour: the address of the one chosen in
+     * HomeBoard settings › Background, which this app holds a lasting read permission for. Empty
+     * for no picture.
+     */
+    var backgroundPicture: String
+        get() = prefs.getString("background_picture", null) ?: ""
+        set(value) = prefs.edit { putString("background_picture", value) }
+
     /** Which lists the Clips tab offers (Frigate dialog): alerts, detections, saved clips. None hides the tab. */
     var clipsShown: List<FrigateKind>
         get() = FrigateKind.entries.filter { prefs.getBoolean("clips_${it.api}", true) }

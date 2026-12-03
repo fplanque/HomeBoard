@@ -63,6 +63,8 @@ fun LauncherSettingsDialog(
     onImport: () -> Unit,
     blackBackground: Boolean,
     onBlackBackgroundChange: (Boolean) -> Unit,
+    backgroundPicture: Boolean,
+    onPickBackgroundPicture: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val replaceHome = catchHomeKey || reopenAfterHome
@@ -74,7 +76,7 @@ fun LauncherSettingsDialog(
     val toggle = remember { FocusRequester() }
     // The item last on, to come back to from the top row
     val items = remember { ListFocus() }
-    val itemKeys = if (advanced) listOf("hours-", "hours+") else listOf("default", "catch", "reopen", "accessibility", "gray", "black", "export", "import")
+    val itemKeys = if (advanced) listOf("hours-", "hours+") else listOf("default", "catch", "reopen", "accessibility", "gray", "black", "picture", "export", "import")
     var defaultHome by remember { mutableStateOf(context.defaultHome()) }
     val prefs = remember { LauncherPrefs(context) }
     // An option turned on, once its explanation is accepted
@@ -182,10 +184,14 @@ fun LauncherSettingsDialog(
         ) {
             Text("Background", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
             OutlinedButton(onClick = { onBlackBackgroundChange(false) }, modifier = items.row("gray").ringToTop(right = false)) {
-                Text(if (blackBackground) "Gray" else "✓ Gray")
+                Text(if (!blackBackground && !backgroundPicture) "✓ Gray" else "Gray")
             }
-            OutlinedButton(onClick = { onBlackBackgroundChange(true) }, modifier = items.row("black").ringToTop(left = false)) {
-                Text(if (blackBackground) "✓ Black" else "Black")
+            OutlinedButton(onClick = { onBlackBackgroundChange(true) }, modifier = items.row("black").ringToTop(left = false, right = false)) {
+                Text(if (blackBackground && !backgroundPicture) "✓ Black" else "Black")
+            }
+            // Opens the TV's file picker; picking again swaps the picture, Gray or Black drops it
+            OutlinedButton(onClick = onPickBackgroundPicture, modifier = items.row("picture").ringToTop(left = false)) {
+                Text(if (backgroundPicture) "✓ Picture" else "Picture…")
             }
         }
         MenuDivider()
