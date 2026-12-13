@@ -99,6 +99,8 @@ class CameraScreensaver : DreamService(), LifecycleOwner, SavedStateRegistryOwne
         val seconds = prefs.screensaverSeconds
         val minimizeStreams = prefs.minimizeVideoStreams
         val showProgress = prefs.screensaverShowProgress
+        val fontScale = prefs.fontScale
+        val fontColor = prefs.fontColor
         // The launcher may not have run in this process yet
         DebugOverlay.shown = prefs.showDebugInfo
         AppLog.i(TAG, "Showing ${cameras.size} cameras, $seconds s each")
@@ -107,7 +109,7 @@ class CameraScreensaver : DreamService(), LifecycleOwner, SavedStateRegistryOwne
                 setViewTreeLifecycleOwner(this@CameraScreensaver)
                 setViewTreeSavedStateRegistryOwner(this@CameraScreensaver)
                 setContent {
-                    MaterialTheme(colorScheme = AppColorScheme) {
+                    HomeBoardTheme(fontScale = fontScale, fontColor = fontColor) {
                         CameraRotation(cameras, seconds, minimizeStreams, showProgress)
                     }
                 }

@@ -461,26 +461,34 @@ val FrigateFeed.noRecentAlerts: Boolean get() = alerts?.isEmpty() == true && err
 @kotlin.OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FrigateAlertsRow(
-    feed: FrigateFeed,
+    feed: FrigateFeed?,
     // On screen, whether or not the remote is on it
     shown: Boolean,
-    // Up from an app tile comes here: the first card, the newest alert
+    rowFocus: FocusRequester = FocusRequester.Default,
+    // Up or Down from an adjacent row comes here: the first card, the newest alert
     firstCardFocus: FocusRequester,
     // Where up goes from the card on screen in this 0-based slot
     upFocus: (slot: Int) -> FocusRequester,
-    // Down from any card: the app tiles, which wait below this row while it shows
     downFocus: FocusRequester,
     onEnter: () -> Unit,
-    // Go back to the app tiles: Back, or nothing left in the row
+    onActiveChange: (Boolean) -> Unit = {},
+    emptyLabel: String? = null,
+    onEmptyClick: () -> Unit = {},
+    // Go back to the top row: Back, or nothing left in the row
     onLeave: () -> Unit,
 ) {
-    val items = feed.rowAlerts
+    val items = feed?.rowAlerts.orEmpty()
     val listState = rememberLazyListState()
     ScrollBackOnHomePress(listState)
+    val metrics = LocalHomeRowMetrics.current
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
     var focusedId by remember { mutableStateOf<String?>(null) }
     var focusedIndex by remember { mutableIntStateOf(0) }
     var pendingFocus by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(focusedId, pendingFocus) {
+        onActiveChange(focusedId != null || pendingFocus != null)
+    }
 
     // Starts from the newest next time, including one that arrived while hidden
     val newestId = items.firstOrNull()?.id
@@ -492,19 +500,19 @@ fun FrigateAlertsRow(
     LaunchedEffect(newestId) { if (wasAtStart) listState.scrollToItem(0) }
 
     // Worked out before the card is removed, when focus is still known to be on it
-    val lostFocus = remember(items) { focusedId != null && items.none { it.id == focusedId } }
+    val lostFocus = remember(items) { focusedId != null && focusedId != "empty-clips" && items.none { it.id == focusedId } }
     LaunchedEffect(items) {
         if (!lostFocus) return@LaunchedEffect
         val next = items.getOrNull(focusedIndex) ?: items.lastOrNull()
         if (next != null) pendingFocus = next.id else onLeave()
     }
 
-    LaunchedEffect(feed.returnTo) {
-        val id = feed.returnTo ?: return@LaunchedEffect
+    LaunchedEffect(feed?.returnTo) {
+        val id = feed?.returnTo ?: return@LaunchedEffect
         val index = items.indexOfFirst { it.id == id }
         if (index >= 0) {
             if (listState.layoutInfo.visibleItemsInfo.none { it.key == id }) {
-                listState.scrollToItem((index - LastFocusSlot).coerceAtLeast(0))
+                listState.scrollToItem((index - metrics.lastFocusSlot).coerceAtLeast(0))
             }
             pendingFocus = id
         }
@@ -518,18 +526,61 @@ fun FrigateAlertsRow(
         pendingFocus = null
     }
 
-    if (items.isEmpty()) return
+    if (items.isEmpty() || feed == null) {
+        if (emptyLabel == null) return
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val cardWidth = metrics.tileWidth(maxWidth)
+            LazyRow(
+                state = listState,
+                modifier = Modifier
+                    .then(if (rowFocus != FocusRequester.Default) Modifier.focusRequester(rowFocus).focusRestorer() else Modifier)
+                    .onPreviewKeyEvent { event ->
+                        if (event.key != Key.Back && event.key != Key.Escape) return@onPreviewKeyEvent false
+                        if (event.type == KeyEventType.KeyUp) onLeave()
+                        true
+                    },
+                contentPadding = PaddingValues(horizontal = EdgePadding, vertical = metrics.tileGrowRoom),
+                horizontalArrangement = Arrangement.spacedBy(metrics.tileSpacing),
+            ) {
+                item(key = "empty-clips") {
+                    NoAlertsTile(
+                        width = cardWidth,
+                        label = emptyLabel,
+                        onClick = onEmptyClick,
+                        modifier = Modifier
+                            .focusRequester(firstCardFocus)
+                            .focusProperties {
+                                up = upFocus(0)
+                                down = downFocus
+                                left = FocusRequester.Cancel
+                                right = FocusRequester.Cancel
+                            }
+                            .onFocusChanged { state ->
+                                if (state.hasFocus) {
+                                    focusedId = "empty-clips"
+                                    onEnter()
+                                } else if (focusedId == "empty-clips") {
+                                    focusedId = null
+                                }
+                            },
+                    )
+                }
+            }
+        }
+        return
+    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val cardWidth = tileWidth(maxWidth)
-        val firstPositionPx = with(LocalDensity.current) { (EdgePadding + (cardWidth + TileSpacing) * FocusSlot).toPx() }
-        val lastPositionPx = with(LocalDensity.current) { (EdgePadding + (cardWidth + TileSpacing) * LastFocusSlot).toPx() }
+        val cardWidth = metrics.tileWidth(maxWidth)
+        val firstPositionPx = with(LocalDensity.current) { (EdgePadding + (cardWidth + metrics.tileSpacing) * metrics.focusSlot).toPx() }
+        val lastPositionPx = with(LocalDensity.current) { (EdgePadding + (cardWidth + metrics.tileSpacing) * metrics.lastFocusSlot).toPx() }
         val scrollSpec = remember(firstPositionPx, lastPositionPx) { scrollOutsideOf(firstPositionPx, lastPositionPx) }
 
         CompositionLocalProvider(LocalBringIntoViewSpec provides scrollSpec) {
             LazyRow(
                 state = listState,
                 modifier = Modifier
+                    .then(if (rowFocus != FocusRequester.Default) Modifier.focusRequester(rowFocus) else Modifier)
                     // Coming back down from the camera or the side panel lands on the card that was left
                     .focusRestorer()
                     .onPreviewKeyEvent { event ->
@@ -537,9 +588,8 @@ fun FrigateAlertsRow(
                         if (event.type == KeyEventType.KeyUp) onLeave()
                         true
                     },
-                // The same height as the app tiles, so the rows take turns in one space
-                contentPadding = PaddingValues(horizontal = EdgePadding, vertical = TileGrowRoom),
-                horizontalArrangement = Arrangement.spacedBy(TileSpacing),
+                contentPadding = PaddingValues(horizontal = EdgePadding, vertical = metrics.tileGrowRoom),
+                horizontalArrangement = Arrangement.spacedBy(metrics.tileSpacing),
             ) {
                 itemsIndexed(items, key = { _, alert -> alert.id }) { index, alert ->
                     val requester = requesters.getOrPut(alert.id) { FocusRequester() }

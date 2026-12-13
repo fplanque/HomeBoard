@@ -14,6 +14,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,12 +31,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
 import androidx.tv.material3.ListItem
 import androidx.tv.material3.MaterialTheme
@@ -48,9 +49,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Date
 
+private enum class SettingsTab { Launcher, Appearance, Advanced }
+
 /**
- * HomeBoard settings: optionally take over from the TV's home screen, in either way, both or neither.
- * Either needs the accessibility service turned on in the TV's settings too.
+ * HomeBoard settings: take over from the TV's home screen, customize Home layout and typography,
+ * or configure diagnostics/logs.
  */
 @Composable
 fun LauncherSettingsDialog(
@@ -61,6 +64,12 @@ fun LauncherSettingsDialog(
     onReopenAfterHomeChange: (Boolean) -> Unit,
     onExport: () -> Unit,
     onImport: () -> Unit,
+    homeLayout: HomeLayoutConfig,
+    onHomeLayoutChange: (HomeLayoutConfig) -> Unit,
+    fontScale: FontScalePreset,
+    onFontScaleChange: (FontScalePreset) -> Unit,
+    fontColor: FontColorPreset,
+    onFontColorChange: (FontColorPreset) -> Unit,
     blackBackground: Boolean,
     onBlackBackgroundChange: (Boolean) -> Unit,
     onDismiss: () -> Unit,
@@ -69,15 +78,35 @@ fun LauncherSettingsDialog(
     val context = LocalContext.current
     val serviceName = stringResource(R.string.home_override_label)
     val serviceOn = rememberHomeOverrideServiceOn()
-    var advanced by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf(SettingsTab.Launcher) }
     val advancedOption = remember { FocusRequester() }
     val toggle = remember { FocusRequester() }
-    // The item last on, to come back to from the top row
     val items = remember { ListFocus() }
-    val itemKeys = if (advanced) listOf("hours-", "hours+") else listOf("default", "catch", "reopen", "accessibility", "gray", "black", "export", "import")
+    val normalizedRows = remember(homeLayout.rowOrder) {
+        HomeRowKind.normalizeOrder(homeLayout.rowOrder.map { it.key })
+    }
+    val appearanceKeys = remember(normalizedRows) {
+        buildList {
+            PanelSplit.entries.forEach { add("split:${it.key}") }
+            for (count in MIN_VISIBLE_HOME_ROWS..MAX_VISIBLE_HOME_ROWS) add("vis:$count")
+            normalizedRows.forEachIndexed { idx, kind ->
+                add("row:${kind.key}")
+                if (idx > 0) add("up:${kind.key}")
+                if (idx < normalizedRows.lastIndex) add("down:${kind.key}")
+            }
+            FontScalePreset.entries.forEach { add("scale:${it.key}") }
+            FontColorPreset.entries.forEach { add("color:${it.key}") }
+            add("gray")
+            add("black")
+        }
+    }
+    val itemKeys = when (tab) {
+        SettingsTab.Launcher -> listOf("default", "catch", "reopen", "accessibility", "export", "import")
+        SettingsTab.Appearance -> appearanceKeys
+        SettingsTab.Advanced -> listOf("hours-", "hours+")
+    }
     var defaultHome by remember { mutableStateOf(context.defaultHome()) }
     val prefs = remember { LauncherPrefs(context) }
-    // An option turned on, once its explanation is accepted
     var pendingOption by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     fun turnOn(option: () -> Unit) {
@@ -85,11 +114,9 @@ fun LauncherSettingsDialog(
     }
 
     val running = HomeOverrideService.running
-    // Some TVs can't open Accessibility settings directly: then the main settings, with the way there
     val accessibilityScreen = remember { context.hasSettingsScreen(Settings.ACTION_ACCESSIBILITY_SETTINGS) }
     val accessibility = if (accessibilityScreen) "Accessibility settings" else "Settings → Device Preferences → Accessibility"
     val status = when {
-        // The setting comes first: while it's off, the helper not running is no surprise
         replaceHome && !serviceOn ->
             "Home opens the TV's own home screen until you turn on “$serviceName” in $accessibility."
         replaceHome && running ->
@@ -108,96 +135,104 @@ fun LauncherSettingsDialog(
     TopDialog(
         title = "HomeBoard settings",
         onDismiss = onDismiss,
+        width = 760.dp,
         tabs = listOf(
-            DialogTab("Launcher", selected = !advanced) { advanced = false },
-            DialogTab("Advanced", selected = advanced) { advanced = true },
+            DialogTab("Launcher", selected = tab == SettingsTab.Launcher) { tab = SettingsTab.Launcher },
+            DialogTab("Appearance", selected = tab == SettingsTab.Appearance) { tab = SettingsTab.Appearance },
+            DialogTab("Advanced", selected = tab == SettingsTab.Advanced) { tab = SettingsTab.Advanced },
         ),
         buttons = listOf(DialogButton("Restart app") { context.restartApp() }),
         contentFocus = { items.current(itemKeys) },
+        hint = if (tab == SettingsTab.Appearance) {
+            "OK toggles a row on or off · ↑ and ↓ change row order · Extra enabled rows wait below"
+        } else {
+            null
+        },
     ) {
         LaunchedEffect(Unit) { toggle.requestFocus() }
-        if (advanced) {
-            LauncherAdvancedSettings(
-                firstModifier = Modifier.focusRequester(advancedOption).then(items.row("hours-")).ringToTop(right = false),
-                lastModifier = items.row("hours+").ringToTop(left = false),
-            )
-            return@TopDialog
-        }
-        // First: where Android allows it, the one way that needs no Accessibility helper
-        DefaultHomeOption(
-            state = defaultHome,
-            onStateChange = { defaultHome = it },
-            modifier = Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp).focusRequester(toggle).then(items.row("default")).ringToTop(),
-        )
-        MenuDivider()
-        HomeOption(
-            title = "Catch the Home button",
-            description = "Opens at once. May stop the volume from changing continuously while you hold a volume button.",
-            checked = catchHomeKey,
-            onClick = {
-                if (catchHomeKey) onCatchHomeKeyChange(false) else turnOn { onCatchHomeKeyChange(true) }
-            },
-            modifier = Modifier.padding(horizontal = 12.dp).then(items.row("catch")).ringToTop(),
-        )
-        HomeOption(
-            title = "Reopen after the TV's home screen",
-            description = "Also works when leaving an app or after a restart. The TV's home screen shows first, for several seconds on some TVs.",
-            checked = reopenAfterHome,
-            onClick = {
-                if (reopenAfterHome) onReopenAfterHomeChange(false) else turnOn { onReopenAfterHomeChange(true) }
-            },
-            modifier = Modifier.padding(horizontal = 12.dp).then(items.row("reopen")).ringToTop(),
-        )
-        if (replaceHome) {
-            Row(
-                modifier = Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val ok = serviceOn && running
-                Box(Modifier.size(10.dp).background(if (ok) RunningColor else ErrorColor, CircleShape))
-                Text(
-                    when {
-                        !serviceOn -> "Accessibility helper: turned off"
-                        running -> "Home button helper: running"
-                        else -> "Home button helper: not running"
-                    },
-                    style = MaterialTheme.typography.titleSmall,
+        when (tab) {
+            SettingsTab.Advanced -> {
+                LauncherAdvancedSettings(
+                    firstModifier = Modifier.focusRequester(advancedOption).then(items.row("hours-")).ringToTop(right = false),
+                    lastModifier = items.row("hours+").ringToTop(left = false),
                 )
             }
-        }
-        Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
-        Button(
-            onClick = { context.openSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
-            modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp).then(items.row("accessibility")).ringToTop(),
-        ) {
-            Text(if (accessibilityScreen) "Open Accessibility settings" else "Open TV settings")
-        }
-        MenuDivider()
-        // Only the screen's background: cards and panels keep their grey
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Background", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-            OutlinedButton(onClick = { onBlackBackgroundChange(false) }, modifier = items.row("gray").ringToTop(right = false)) {
-                Text(if (blackBackground) "Gray" else "✓ Gray")
+            SettingsTab.Appearance -> {
+                AppearanceSettingsContent(
+                    homeLayout = homeLayout,
+                    normalizedRows = normalizedRows,
+                    onHomeLayoutChange = onHomeLayoutChange,
+                    fontScale = fontScale,
+                    onFontScaleChange = onFontScaleChange,
+                    fontColor = fontColor,
+                    onFontColorChange = onFontColorChange,
+                    blackBackground = blackBackground,
+                    onBlackBackgroundChange = onBlackBackgroundChange,
+                    items = items,
+                )
             }
-            OutlinedButton(onClick = { onBlackBackgroundChange(true) }, modifier = items.row("black").ringToTop(left = false)) {
-                Text(if (blackBackground) "✓ Black" else "Black")
+            SettingsTab.Launcher -> {
+                DefaultHomeOption(
+                    state = defaultHome,
+                    onStateChange = { defaultHome = it },
+                    modifier = Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp).focusRequester(toggle).then(items.row("default")).ringToTop(),
+                )
+                MenuDivider()
+                HomeOption(
+                    title = "Catch the Home button",
+                    description = "Opens at once. May stop the volume from changing continuously while you hold a volume button.",
+                    checked = catchHomeKey,
+                    onClick = {
+                        if (catchHomeKey) onCatchHomeKeyChange(false) else turnOn { onCatchHomeKeyChange(true) }
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp).then(items.row("catch")).ringToTop(),
+                )
+                HomeOption(
+                    title = "Reopen after the TV's home screen",
+                    description = "Also works when leaving an app or after a restart. The TV's home screen shows first, for several seconds on some TVs.",
+                    checked = reopenAfterHome,
+                    onClick = {
+                        if (reopenAfterHome) onReopenAfterHomeChange(false) else turnOn { onReopenAfterHomeChange(true) }
+                    },
+                    modifier = Modifier.padding(horizontal = 12.dp).then(items.row("reopen")).ringToTop(),
+                )
+                if (replaceHome) {
+                    Row(
+                        modifier = Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val ok = serviceOn && running
+                        Box(Modifier.size(10.dp).background(if (ok) RunningColor else ErrorColor, CircleShape))
+                        Text(
+                            when {
+                                !serviceOn -> "Accessibility helper: turned off"
+                                running -> "Home button helper: running"
+                                else -> "Home button helper: not running"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                    }
+                }
+                Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(12.dp))
+                Button(
+                    onClick = { context.openSystemSettings(Settings.ACTION_ACCESSIBILITY_SETTINGS) },
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp).then(items.row("accessibility")).ringToTop(),
+                ) {
+                    Text(if (accessibilityScreen) "Open Accessibility settings" else "Open TV settings")
+                }
+                MenuDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(onClick = onExport, modifier = items.row("export").ringToTop(right = false)) { Text("Export settings") }
+                    OutlinedButton(onClick = onImport, modifier = items.row("import").ringToTop(left = false)) { Text("Import settings") }
+                    Spacer(Modifier.weight(1f))
+                    BuildInfo()
+                }
             }
-        }
-        MenuDivider()
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedButton(onClick = onExport, modifier = items.row("export").ringToTop(right = false)) { Text("Export settings") }
-            OutlinedButton(onClick = onImport, modifier = items.row("import").ringToTop(left = false)) { Text("Import settings") }
-            Spacer(Modifier.weight(1f))
-            BuildInfo()
         }
     }
 
@@ -210,6 +245,212 @@ fun LauncherSettingsDialog(
             },
             onDecline = { pendingOption = null },
         )
+    }
+}
+
+@Composable
+private fun TopDialogScope.AppearanceSettingsContent(
+    homeLayout: HomeLayoutConfig,
+    normalizedRows: List<HomeRowKind>,
+    onHomeLayoutChange: (HomeLayoutConfig) -> Unit,
+    fontScale: FontScalePreset,
+    onFontScaleChange: (FontScalePreset) -> Unit,
+    fontColor: FontColorPreset,
+    onFontColorChange: (FontColorPreset) -> Unit,
+    blackBackground: Boolean,
+    onBlackBackgroundChange: (Boolean) -> Unit,
+    items: ListFocus,
+) {
+    // 1. Camera / Home Assistant panel split
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 10.dp, end = 12.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Camera / Home Assistant", style = MaterialTheme.typography.titleSmall)
+            Text("Panel width proportions on Home", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        PanelSplit.entries.forEachIndexed { index, split ->
+            val selected = homeLayout.panelSplit == split
+            OutlinedButton(
+                onClick = { onHomeLayoutChange(homeLayout.copy(panelSplit = split)) },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = items.row("split:${split.key}")
+                    .focusProperties { down = items.requester("vis:${homeLayout.clampedVisibleRows}") }
+                    .ringToTop(
+                        left = index == 0,
+                        right = index == PanelSplit.entries.lastIndex,
+                    ),
+            ) {
+                Text(if (selected) "✓ ${split.label}" else split.label)
+            }
+        }
+    }
+
+    MenuDivider()
+
+    // 2. Number of visible rows on Home screen
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text("Rows on Home screen", style = MaterialTheme.typography.titleSmall)
+            Text("Any extra enabled rows stay hidden below", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        val counts = (MIN_VISIBLE_HOME_ROWS..MAX_VISIBLE_HOME_ROWS).toList()
+        val firstRowKey = "row:${normalizedRows.first().key}"
+        counts.forEachIndexed { index, count ->
+            val selected = homeLayout.clampedVisibleRows == count
+            OutlinedButton(
+                onClick = { onHomeLayoutChange(homeLayout.copy(visibleRows = count)) },
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                modifier = items.row("vis:$count")
+                    .focusProperties { down = items.requester(firstRowKey) }
+                    .ringToTop(
+                        left = index == 0,
+                        right = index == counts.lastIndex,
+                    ),
+            ) {
+                Text(if (selected) "✓ $count" else "$count")
+            }
+        }
+    }
+
+    // 3. Purpose, enablement, and top-to-bottom order of each row
+    Text(
+        "Home rows (purpose & order)",
+        style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 2.dp),
+    )
+    normalizedRows.forEachIndexed { index, kind ->
+        val enabled = kind in homeLayout.enabledRows
+        val canMoveUp = index > 0
+        val canMoveDown = index < normalizedRows.lastIndex
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ListItem(
+                selected = false,
+                onClick = { onHomeLayoutChange(homeLayout.toggleRow(kind)) },
+                leadingContent = { MdiIcon(kind.icon, size = 20.dp) },
+                headlineContent = { Text(kind.label) },
+                supportingContent = { Text(homeLayout.placementLabel(kind)) },
+                trailingContent = {
+                    Switch(
+                        checked = enabled,
+                        onCheckedChange = null,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = SwitchOnTrack,
+                            checkedBorderColor = SwitchOnTrack,
+                            uncheckedThumbColor = SwitchOff,
+                            uncheckedTrackColor = Color.Transparent,
+                            uncheckedBorderColor = SwitchOff,
+                        ),
+                    )
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .then(items.row("row:${kind.key}"))
+                    .ringToTop(left = true, right = !canMoveUp && !canMoveDown),
+            )
+            OutlinedButton(
+                onClick = { onHomeLayoutChange(homeLayout.moveRow(kind, -1)) },
+                enabled = canMoveUp,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = (if (canMoveUp) items.row("up:${kind.key}") else Modifier)
+                    .ringToTop(left = false, right = !canMoveDown),
+            ) {
+                Text("↑")
+            }
+            OutlinedButton(
+                onClick = { onHomeLayoutChange(homeLayout.moveRow(kind, 1)) },
+                enabled = canMoveDown,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = (if (canMoveDown) items.row("down:${kind.key}") else Modifier)
+                    .ringToTop(left = false, right = true),
+            ) {
+                Text("↓")
+            }
+        }
+    }
+
+    MenuDivider()
+
+    // 4. Font size presets
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Font size", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+        FontScalePreset.entries.forEachIndexed { index, preset ->
+            val selected = fontScale == preset
+            OutlinedButton(
+                onClick = { onFontScaleChange(preset) },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = items.row("scale:${preset.key}").ringToTop(
+                    left = index == 0,
+                    right = index == FontScalePreset.entries.lastIndex,
+                ),
+            ) {
+                Text(if (selected) "✓ ${preset.label}" else preset.label)
+            }
+        }
+    }
+
+    // 5. Font color presets (2 balanced rows of 3 so labels never clip at Extra Large font scale)
+    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Text("Font color", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(bottom = 6.dp))
+        FontColorPreset.entries.chunked(3).forEach { rowPresets ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                rowPresets.forEachIndexed { index, preset ->
+                    val selected = fontColor == preset
+                    OutlinedButton(
+                        onClick = { onFontColorChange(preset) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .then(items.row("color:${preset.key}"))
+                            .ringToTop(left = index == 0, right = index == rowPresets.lastIndex),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(10.dp).background(preset.color, CircleShape))
+                            Text(if (selected) "✓ ${preset.label}" else preset.label, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    MenuDivider()
+
+    // 6. Screen background
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Background", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+        OutlinedButton(onClick = { onBlackBackgroundChange(false) }, modifier = items.row("gray").ringToTop(right = false)) {
+            Text(if (blackBackground) "Gray" else "✓ Gray")
+        }
+        OutlinedButton(onClick = { onBlackBackgroundChange(true) }, modifier = items.row("black").ringToTop(left = false)) {
+            Text(if (blackBackground) "✓ Black" else "Black")
+        }
     }
 }
 
@@ -226,7 +467,7 @@ private fun BuildInfo() {
         ).forEach {
             Text(
                 it,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
@@ -323,7 +564,6 @@ fun HomeOption(title: String, description: String, checked: Boolean, onClick: ()
             Switch(
                 checked = checked,
                 onCheckedChange = null,
-                // Neutral: reads on the dialog and on the light background of the selected row
                 colors = SwitchDefaults.colors(
                     checkedThumbColor = Color.White,
                     checkedTrackColor = SwitchOnTrack,
@@ -357,15 +597,9 @@ private fun rememberHomeOverrideServiceOn(): Boolean {
     return on
 }
 
-/**
- * For the top bar, only when Home is set to open this launcher: shows that the accessibility helper
- * is turned off or, if it's on, that Android isn't running it. Either way Home opens the TV's own
- * home screen. Opens HomeBoard settings.
- */
 @Composable
 fun HomeHelperWarning(replaceHome: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
     val serviceOn = rememberHomeOverrideServiceOn()
-    // The helper connects a moment after the launcher starts: no warning flash meanwhile
     var settled by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         delay(HELPER_START_GRACE_MS)
@@ -373,7 +607,6 @@ fun HomeHelperWarning(replaceHome: Boolean, onClick: () -> Unit, modifier: Modif
     }
     if (!replaceHome || !settled || (serviceOn && HomeOverrideService.running)) return
     TopBarWarning(
-        // Short: it shares the top bar with the action buttons. HomeBoard settings has the details.
         if (serviceOn) "Helper not running" else "Helper turned off",
         onClick = onClick,
         modifier = modifier,

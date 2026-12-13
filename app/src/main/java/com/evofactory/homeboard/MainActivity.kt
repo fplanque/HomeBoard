@@ -56,12 +56,9 @@ import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.math.roundToInt
 
-// The panel next to the camera (Home Assistant or the other cameras) is at least this wide; it
-// also gets whatever width the camera leaves
+// Minimum width reserved for the side panel next to the camera (matches stock 260.dp in Auto mode)
 private val SidePanelWidth = 260.dp
-
-// App tiles from this 0-based slot on have the side panel above them, the earlier ones the camera
-private const val FIRST_SLOT_UNDER_PANEL = 3
+private val MinSidePanelWidth = 200.dp
 
 class MainActivity : ComponentActivity() {
     private val prefs by lazy { LauncherPrefs(this) }
@@ -77,6 +74,9 @@ class MainActivity : ComponentActivity() {
     private var clipsShown by mutableStateOf(FrigateKind.entries.toList())
     private var clipPadding by mutableStateOf(FrigateCapture(FrigateCapture.CLIP_DEFAULT_S.toDouble(), FrigateCapture.CLIP_DEFAULT_S.toDouble()))
     private var blackBackground by mutableStateOf(false)
+    private var homeLayout by mutableStateOf(HomeLayoutConfig())
+    private var fontScale by mutableStateOf(FontScalePreset.Default)
+    private var fontColor by mutableStateOf(FontColorPreset.SoftGray)
     // What the Clips tab shows
     private var clipsKind by mutableStateOf(FrigateKind.Alert)
     private var cameraGridMaxHardware by mutableIntStateOf(MAX_HARDWARE_DEFAULT)
@@ -126,6 +126,9 @@ class MainActivity : ComponentActivity() {
         clipsShown = prefs.clipsShown
         clipPadding = prefs.clipPadding
         blackBackground = prefs.blackBackground
+        homeLayout = prefs.homeLayout
+        fontScale = prefs.fontScale
+        fontColor = prefs.fontColor
         cameraGridMaxHardware = prefs.cameraGridMaxHardware
         DebugOverlay.shown = prefs.showDebugInfo
         minimizeVideoStreams = prefs.minimizeVideoStreams
@@ -140,11 +143,18 @@ class MainActivity : ComponentActivity() {
         // Android stops asking by itself after it's been refused. Answering comes back to onResume.
         if (!canReadWatchNext()) requestPermissions(arrayOf(READ_TV_LISTINGS), 0)
         setContent {
-            MaterialTheme(colorScheme = AppColorScheme) {
+            HomeBoardTheme(fontScale = fontScale, fontColor = fontColor) {
                 // HomeBoard settings › Background
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    colors = if (blackBackground) SurfaceDefaults.colors(containerColor = Color.Black) else SurfaceDefaults.colors(),
+                    colors = if (blackBackground) {
+                        SurfaceDefaults.colors(
+                            containerColor = Color.Black,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                        )
+                    } else {
+                        SurfaceDefaults.colors()
+                    },
                 ) {
                     val all = installed
                     val visible = remember(all, order, hidden) { all?.let { arrange(it, order, hidden) } }
@@ -175,6 +185,7 @@ class MainActivity : ComponentActivity() {
                     // Back never leaves the launcher, it moves the selection: the top bar to Home,
                     // anything else to the first tile, and the first tile to the cog. Without the
                     // tiles, anything below the top bar goes to the Assistant tab.
+                    var focusTopRowAction: () -> Unit = { goToFirstTile++ }
                     fun backStep() {
                         // Before the step: moving the selection changes them at once
                         val was = "top bar $topBarSelected, Home tab $homeTabSelected, first tile $firstTileSelected"
@@ -182,7 +193,7 @@ class MainActivity : ComponentActivity() {
                             topBarSelected && !homeTabSelected -> "top bar → Home tab".also { runCatching { homeTabFocus.requestFocus() } }
                             !bottomShown -> if (!topBarSelected) "cards → Assistant tab".also { runCatching { assistantTabFocus.requestFocus() } } else "Assistant tab: stays"
                             firstTileSelected -> "first tile → cog".also { runCatching { cogFocus.requestFocus() } }
-                            else -> "→ first tile".also { goToFirstTile++ }
+                            else -> "→ first tile".also { focusTopRowAction() }
                         }
                         AppLog.i("Back", "$step ($was)")
                     }
@@ -218,53 +229,82 @@ class MainActivity : ComponentActivity() {
                         watchRow(watchNext, watchNextReadAt, visible.orEmpty().map { it.key }, hiddenWatching)
                     }
                     val appRowFocus = remember { FocusRequester() }
+                    val continueRowFocus = remember { FocusRequester() }
                     val continueFocus = remember { FocusRequester() }
-                    var continueActive by remember { mutableStateOf(false) }
                     val frigateFeed = rememberFrigateFeed(frigate, onCertificateAccepted = { saveFrigate(frigate.copy(certPin = it)) })
                     val alertsRowFocus = remember { FocusRequester() }
-                    // From reaching the row until the remote is back on the tiles, wherever it goes meanwhile
-                    var alertsRowShown by remember { mutableStateOf(false) }
-                    // Not on the Alerts tab, nor on the Assistant tab unless chosen in the Home Assistant dialog
-                    val alertsRowFeed = frigateFeed?.takeIf { tab != HomeTab.Alerts && bottomRow }
-                    val hasAlertsRow = alertsRowFeed != null && alertsRowFeed.rowAlerts.isNotEmpty()
-                    LaunchedEffect(hasAlertsRow) { if (!hasAlertsRow) alertsRowShown = false }
-                    var tilesRowSelected by remember { mutableStateOf(false) }
-                    var otherTileSelected by remember { mutableStateOf(false) }
-                    var noAlertsSelected by remember { mutableStateOf(false) }
-                    // Before Frigate is set up, on the Home tab, the tile offers to set it up
-                    val frigateSetUpTile = frigateFeed == null && tab == HomeTab.Home
-                    val showNoAlertsTile = (frigateFeed?.noRecentAlerts == true && bottomRow) || frigateSetUpTile
-                    // Worked out before the tile is removed, when focus is still known to be on it
-                    val lostNoAlertsTile = remember(showNoAlertsTile) { !showNoAlertsTile && noAlertsSelected }
-                    val alertsExist = frigateFeed != null && frigateFeed.rowAlerts.isNotEmpty()
-                    // Above the rows, the row of alerts is what shows below
+                    val alertsFirstFocus = remember { FocusRequester() }
+                    val haRowFocus = remember { FocusRequester() }
+                    val haFirstFocus = remember { FocusRequester() }
+
+                    var appsRowActive by remember { mutableStateOf(false) }
+                    var continueRowActive by remember { mutableStateOf(false) }
+                    var clipsRowActive by remember { mutableStateOf(false) }
+                    var haRowActive by remember { mutableStateOf(false) }
                     var middleSelected by remember { mutableStateOf(false) }
-                    LaunchedEffect(hasAlertsRow, topBarSelected, middleSelected) {
-                        if (hasAlertsRow && (topBarSelected || middleSelected)) alertsRowShown = true
-                    }
-                    // When alerts arrive or the Cameras tab opens, the selection on the first tile goes to the row
-                    var alertsRowDue by remember { mutableStateOf(false) }
-                    LaunchedEffect(alertsExist) { if (alertsExist) alertsRowDue = true }
-                    LaunchedEffect(tab) { if (tab == HomeTab.Cameras) alertsRowDue = true }
-                    LaunchedEffect(showNoAlertsTile) {
-                        if (lostNoAlertsTile && (!alertsExist || tab == HomeTab.Alerts)) goToFirstTile++
-                    }
-                    LaunchedEffect(alertsRowDue, hasAlertsRow) {
-                        if (!alertsRowDue || !hasAlertsRow) return@LaunchedEffect
-                        // Not from another tile or the row below: those are in use
-                        if (!otherTileSelected && !continueActive && (tilesRowSelected || lostNoAlertsTile)) {
-                            alertsRowShown = true
-                            withFrameNanos { } // let the row lay out, so its first card is focusable
-                            runCatching { alertsRowFocus.requestFocus() }
+
+                    // Active rows in user-chosen order on Home, or single primary row on other tabs
+                    val activeRows = remember(
+                        tab,
+                        homeLayout,
+                        continueItems.isNotEmpty(),
+                        frigateFeed != null,
+                    ) {
+                        if (tab != HomeTab.Home) {
+                            val primary = homeLayout.orderedEnabledRows.firstOrNull {
+                                it == HomeRowKind.Apps || (it == HomeRowKind.HomeAssistant) ||
+                                    (it == HomeRowKind.ContinueWatching && continueItems.isNotEmpty())
+                            } ?: HomeRowKind.Apps
+                            listOf(primary)
+                        } else {
+                            homeLayout.orderedEnabledRows.filter { kind ->
+                                when (kind) {
+                                    HomeRowKind.Apps -> true
+                                    HomeRowKind.ContinueWatching -> continueItems.isNotEmpty()
+                                    HomeRowKind.Clips -> frigateFeed != null || homeLayout.orderedEnabledRows.indexOf(kind) < homeLayout.clampedVisibleRows
+                                    HomeRowKind.HomeAssistant -> true
+                                }
+                            }
                         }
-                        alertsRowDue = false
                     }
-                    // Where up goes from the bottom rows, from the item on screen in this 0-based slot
+
+                    val visibleBottomRows = if (tab == HomeTab.Home) {
+                        minOf(homeLayout.clampedVisibleRows, activeRows.size.coerceAtLeast(1))
+                    } else {
+                        1
+                    }
+                    val rowMetrics = remember(visibleBottomRows, homeLayout.panelSplit) {
+                        rowMetricsFor(visibleBottomRows, homeLayout.panelSplit)
+                    }
+                    val effectiveTopPadding = if (visibleBottomRows >= 2) 16.dp else TopPadding
+
+                    val activeRowIndex = remember(activeRows, appsRowActive, continueRowActive, clipsRowActive, haRowActive) {
+                        activeRows.indexOfFirst { kind ->
+                            when (kind) {
+                                HomeRowKind.Apps -> appsRowActive
+                                HomeRowKind.ContinueWatching -> continueRowActive
+                                HomeRowKind.Clips -> clipsRowActive
+                                HomeRowKind.HomeAssistant -> haRowActive
+                            }
+                        }
+                    }
+
+                    fun focusTopBottomRow() {
+                        when (activeRows.firstOrNull()) {
+                            HomeRowKind.Apps, null -> goToFirstTile++
+                            HomeRowKind.ContinueWatching -> runCatching { continueFocus.requestFocus() }
+                            HomeRowKind.Clips -> runCatching { alertsFirstFocus.requestFocus() }
+                            HomeRowKind.HomeAssistant -> runCatching { haFirstFocus.requestFocus() }
+                        }
+                    }
+                    focusTopRowAction = ::focusTopBottomRow
+
+                    var firstSlotUnderPanel by remember { mutableIntStateOf(3) }
+                    // Where up goes from the top bottom row, from the item on screen in this 0-based slot
                     fun aboveRows(slot: Int) = when {
-                        // What's above moves sideways: the nearest card or the camera
                         tab == HomeTab.Home && homeStrip -> FocusRequester.Default
-                        slot >= FIRST_SLOT_UNDER_PANEL && tab == HomeTab.Home && haServer.isSet -> haSensorsFocus
-                        slot < FIRST_SLOT_UNDER_PANEL && tab == HomeTab.Home && camera != null -> mainCameraFocus
+                        slot >= firstSlotUnderPanel && tab == HomeTab.Home && haServer.isSet -> haSensorsFocus
+                        slot < firstSlotUnderPanel && tab == HomeTab.Home && camera != null -> mainCameraFocus
                         else -> FocusRequester.Default
                     }
                     // A number button from the Alerts or Assistant tab: the selection goes to the camera
@@ -349,7 +389,7 @@ class MainActivity : ComponentActivity() {
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = EdgePadding, top = TopPadding, end = EdgePadding)
+                                .padding(start = EdgePadding, top = effectiveTopPadding, end = EdgePadding)
                                 .onFocusChanged { topBarSelected = it.hasFocus },
                             actions = {
                                 // These get what the action buttons leave
@@ -469,8 +509,12 @@ class MainActivity : ComponentActivity() {
                                         .padding(top = EdgePadding)
                                         .onFocusChanged { middleSelected = it.hasFocus },
                                 ) {
-                                    // As large as when next to the panel
-                                    val cameraWidth = minOf(maxHeight * 16f / 9f, maxWidth - EdgePadding * 3 - SidePanelWidth)
+                                    val cameraWidth = if (homeLayout.panelSplit == PanelSplit.Auto) {
+                                        minOf(maxHeight * 16f / 9f, maxWidth - EdgePadding * 3 - SidePanelWidth)
+                                    } else {
+                                        val targetCameraWidth = (maxWidth - EdgePadding * 3) * homeLayout.panelSplit.cameraShare
+                                        minOf(maxHeight * 16f / 9f, targetCameraWidth, maxWidth - EdgePadding * 3 - MinSidePanelWidth)
+                                    }
                                     HaAssistantTab(
                                         connection = haConnection,
                                         homeAssistantSet = haServer.isSet,
@@ -492,11 +536,18 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxWidth()
-                                        .padding(start = EdgePadding, top = EdgePadding, end = EdgePadding)
+                                        .padding(start = EdgePadding, top = effectiveTopPadding, end = EdgePadding)
                                         .onFocusChanged { middleSelected = it.hasFocus },
                                 ) {
                                     // Before Home Assistant is set up, the panel's outline keeps its place
-                                    val cameraWidth = minOf(maxHeight * 16f / 9f, maxWidth - SidePanelWidth - EdgePadding)
+                                    val cameraWidth = if (homeLayout.panelSplit == PanelSplit.Auto) {
+                                        minOf(maxHeight * 16f / 9f, maxWidth - SidePanelWidth - EdgePadding)
+                                    } else {
+                                        val targetCameraWidth = (maxWidth - EdgePadding) * homeLayout.panelSplit.cameraShare
+                                        minOf(maxHeight * 16f / 9f, targetCameraWidth, maxWidth - MinSidePanelWidth - EdgePadding)
+                                    }
+                                    val computedSlot = rowMetrics.firstSlotUnderPanel(maxWidth + EdgePadding * 2, cameraWidth)
+                                    SideEffect { firstSlotUnderPanel = computedSlot }
                                     Row(horizontalArrangement = Arrangement.spacedBy(EdgePadding)) {
                                         CameraBox(cameraWidth)
                                         if (sideContent && haDisplay.homeDashboard != null) {
@@ -552,89 +603,151 @@ class MainActivity : ComponentActivity() {
                                     layout(placeable.width, (placeable.height * bottomFraction).roundToInt()) { placeable.place(0, 0) }
                                 },
                         ) {
-                            // The tiles' grow room counts towards the margins above and below the row
-                            Spacer(Modifier.height(EdgePadding - TileGrowRoom))
-                            SlidingRows(
-                                revealed = continueActive,
-                                aboveRevealed = alertsRowShown && hasAlertsRow,
-                                above = {
-                                    if (alertsRowFeed != null) {
-                                        FrigateAlertsRow(
-                                            feed = alertsRowFeed,
-                                            shown = alertsRowShown,
-                                            firstCardFocus = alertsRowFocus,
-                                            upFocus = ::aboveRows,
-                                            downFocus = appRowFocus,
-                                            onEnter = { alertsRowShown = true },
-                                            onLeave = { goToFirstTile++ },
-                                        )
+                            if (activeRows.isNotEmpty()) {
+                                Spacer(Modifier.height(rowMetrics.outerVerticalMargin))
+                                BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                    val expectedRowHeight = rowMetrics.rowHeight(maxWidth)
+                                    fun downFocusFor(rowIndex: Int): FocusRequester {
+                                        val next = activeRows.getOrNull(rowIndex + 1) ?: return FocusRequester.Cancel
+                                        return when (next) {
+                                            HomeRowKind.Apps -> appRowFocus
+                                            HomeRowKind.ContinueWatching -> continueFocus
+                                            HomeRowKind.Clips -> alertsFirstFocus
+                                            HomeRowKind.HomeAssistant -> haFirstFocus
+                                        }
                                     }
-                                },
-                                first = {
-                                    AppRowSpace(Modifier.onFocusChanged { tilesRowSelected = it.hasFocus }) {
-                                        if (visible != null && hiddenApps != null) AppRow(
-                                            apps = visible,
-                                            hiddenApps = hiddenApps,
-                                            showHidden = showHidden,
-                                            onShowHiddenChange = { showHidden = it },
-                                            onHide = { app ->
-                                                // Hidden apps leave the row order and queue up at the end
-                                                saveOrder(visible.map { it.key } - app.key)
-                                                saveHidden(hidden + app.key)
-                                            },
-                                            onUnhide = { app ->
-                                                // Back at the end of the visible apps
-                                                saveOrder(visible.map { it.key } + app.key)
-                                                saveHidden(hidden - app.key)
-                                            },
-                                            onReorder = { list -> saveOrder(list.map { it.key }) },
-                                            upFocus = { slot ->
-                                                when {
-                                                    hasAlertsRow -> alertsRowFocus
-                                                    else -> aboveRows(slot)
-                                                }
-                                            },
-                                            downFocus = if (continueItems.isNotEmpty()) continueFocus else FocusRequester.Cancel,
-                                            rowFocus = appRowFocus,
-                                            goToFirstTile = goToFirstTile,
-                                            onFirstTileSelected = { firstTileSelected = it },
-                                            onOtherTileSelected = { otherTileSelected = it },
-                                            showNoAlertsTile = showNoAlertsTile,
-                                            noAlertsLabel = if (frigateSetUpTile) "Set up Frigate" else "No Recent Alerts",
-                                            onNoAlertsSelected = { noAlertsSelected = it },
-                                            onNoAlertsClick = click@{
-                                                if (frigateSetUpTile) {
-                                                    frigateOpen = true
-                                                    return@click
-                                                }
-                                                // The Clips tab on its alerts, or its first list, unless it's turned off
-                                                val kind = FrigateKind.Alert.takeIf { it in clipsShown } ?: clipsShown.firstOrNull()
-                                                if (kind != null) {
-                                                    clipsKind = kind
-                                                    tab = HomeTab.Alerts
-                                                    runCatching { alertsTabFocus.requestFocus() }
-                                                }
-                                            },
-                                            modifier = Modifier.onFocusChanged { if (it.hasFocus) alertsRowShown = false },
-                                        ) else AppRowPlaceholder()
+                                    fun upFocusFor(rowIndex: Int): (Int) -> FocusRequester {
+                                        if (rowIndex == 0) return ::aboveRows
+                                        val prev = activeRows[rowIndex - 1]
+                                        val target = when (prev) {
+                                            HomeRowKind.Apps -> appRowFocus
+                                            HomeRowKind.ContinueWatching -> continueRowFocus
+                                            HomeRowKind.Clips -> alertsRowFocus
+                                            HomeRowKind.HomeAssistant -> haRowFocus
+                                        }
+                                        return { target }
                                     }
-                                },
-                                second = {
-                                    ContinueWatchingRow(
-                                        items = continueItems,
-                                        apps = all.orEmpty(),
-                                        firstCardFocus = continueFocus,
-                                        upFocus = appRowFocus,
-                                        onActiveChange = { continueActive = it },
-                                        onHide = {
-                                            hiddenWatching = hiddenWatching + it.hideKey
-                                            prefs.hiddenWatching = hiddenWatching
-                                        },
-                                        onLeave = { goToFirstTile++ },
-                                    )
-                                },
-                            )
-                            Spacer(Modifier.height(EdgePadding - TileGrowRoom))
+                                    val firstVisibleRow = viewportFirstVisibleRow(activeRows.size, visibleBottomRows, activeRowIndex)
+
+                                    HomeRowsViewport(
+                                        rowCount = activeRows.size,
+                                        visibleCount = visibleBottomRows,
+                                        activeRowIndex = activeRowIndex,
+                                        metrics = rowMetrics,
+                                        expectedRowHeight = expectedRowHeight,
+                                    ) { rowIndex ->
+                                        val kind = activeRows[rowIndex]
+                                        val isRowOnScreen = rowIndex in firstVisibleRow until (firstVisibleRow + visibleBottomRows)
+                                        when (kind) {
+                                            HomeRowKind.Apps -> {
+                                                AppRowSpace(Modifier.onFocusChanged { appsRowActive = it.hasFocus }) {
+                                                    if (visible != null && hiddenApps != null) AppRow(
+                                                        apps = visible,
+                                                        hiddenApps = hiddenApps,
+                                                        showHidden = showHidden,
+                                                        onShowHiddenChange = { showHidden = it },
+                                                        onHide = { app ->
+                                                            saveOrder(visible.map { it.key } - app.key)
+                                                            saveHidden(hidden + app.key)
+                                                        },
+                                                        onUnhide = { app ->
+                                                            saveOrder(visible.map { it.key } + app.key)
+                                                            saveHidden(hidden - app.key)
+                                                        },
+                                                        onReorder = { list -> saveOrder(list.map { it.key }) },
+                                                        upFocus = upFocusFor(rowIndex),
+                                                        downFocus = downFocusFor(rowIndex),
+                                                        rowFocus = appRowFocus,
+                                                        goToFirstTile = goToFirstTile,
+                                                        onFirstTileSelected = { if (rowIndex == 0) firstTileSelected = it },
+                                                        onOtherTileSelected = {},
+                                                        showNoAlertsTile = false,
+                                                        noAlertsLabel = "",
+                                                        onNoAlertsSelected = {},
+                                                        onNoAlertsClick = {},
+                                                    ) else AppRowPlaceholder()
+                                                }
+                                            }
+                                            HomeRowKind.ContinueWatching -> {
+                                                AppRowSpace {
+                                                    ContinueWatchingRow(
+                                                        items = continueItems,
+                                                        apps = all.orEmpty(),
+                                                        firstCardFocus = continueFocus,
+                                                        rowFocus = continueRowFocus,
+                                                        upFocus = upFocusFor(rowIndex),
+                                                        downFocus = downFocusFor(rowIndex),
+                                                        onActiveChange = {
+                                                            continueRowActive = it
+                                                            if (rowIndex == 0) firstTileSelected = it
+                                                        },
+                                                        onHide = {
+                                                            hiddenWatching = hiddenWatching + it.hideKey
+                                                            prefs.hiddenWatching = hiddenWatching
+                                                        },
+                                                        onLeave = ::focusTopBottomRow,
+                                                    )
+                                                }
+                                            }
+                                            HomeRowKind.Clips -> {
+                                                AppRowSpace {
+                                                    FrigateAlertsRow(
+                                                        feed = frigateFeed,
+                                                        shown = isRowOnScreen,
+                                                        rowFocus = alertsRowFocus,
+                                                        firstCardFocus = alertsFirstFocus,
+                                                        upFocus = upFocusFor(rowIndex),
+                                                        downFocus = downFocusFor(rowIndex),
+                                                        onEnter = {},
+                                                        onActiveChange = {
+                                                            clipsRowActive = it
+                                                            if (rowIndex == 0) firstTileSelected = it
+                                                        },
+                                                        emptyLabel = if (frigateFeed == null) "Set up Frigate" else "No Recent Alerts",
+                                                        onEmptyClick = click@{
+                                                            if (frigateFeed == null) {
+                                                                frigateOpen = true
+                                                                return@click
+                                                            }
+                                                            val targetKind = FrigateKind.Alert.takeIf { it in clipsShown } ?: clipsShown.firstOrNull()
+                                                            if (targetKind != null) {
+                                                                clipsKind = targetKind
+                                                                tab = HomeTab.Alerts
+                                                                runCatching { alertsTabFocus.requestFocus() }
+                                                            }
+                                                        },
+                                                        onLeave = ::focusTopBottomRow,
+                                                    )
+                                                }
+                                            }
+                                            HomeRowKind.HomeAssistant -> {
+                                                AppRowSpace {
+                                                    HomeAssistantRow(
+                                                        connection = haConnection,
+                                                        homeAssistantSet = haServer.isSet,
+                                                        entityIds = haEntities,
+                                                        rowFocus = haRowFocus,
+                                                        firstCardFocus = haFirstFocus,
+                                                        upFocus = upFocusFor(rowIndex),
+                                                        downFocus = downFocusFor(rowIndex),
+                                                        onActiveChange = {
+                                                            haRowActive = it
+                                                            if (rowIndex == 0) firstTileSelected = it
+                                                        },
+                                                        onSetUp = { haDialogOpen = true },
+                                                        onOpenAssistantTab = {
+                                                            tab = HomeTab.Assistant
+                                                            runCatching { assistantTabFocus.requestFocus() }
+                                                        },
+                                                        onLeave = ::focusTopBottomRow,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(rowMetrics.outerVerticalMargin))
+                            }
                         }
                     }
                     frigateFeed?.let { FrigateClipPlayer(it, minimizeVideoStreams) }
@@ -744,6 +857,21 @@ class MainActivity : ComponentActivity() {
                             },
                             onExport = { exportOpen = true },
                             onImport = { importOpen = true },
+                            homeLayout = homeLayout,
+                            onHomeLayoutChange = {
+                                homeLayout = it
+                                prefs.homeLayout = it
+                            },
+                            fontScale = fontScale,
+                            onFontScaleChange = {
+                                fontScale = it
+                                prefs.fontScale = it
+                            },
+                            fontColor = fontColor,
+                            onFontColorChange = {
+                                fontColor = it
+                                prefs.fontColor = it
+                            },
                             blackBackground = blackBackground,
                             onBlackBackgroundChange = {
                                 blackBackground = it
@@ -767,6 +895,12 @@ class MainActivity : ComponentActivity() {
                                 topBar = haTopBar,
                                 frigate = frigate.takeIf { it.isSet },
                                 appTiles = visible.orEmpty().map { NamedEntity(it.key, it.label) },
+                                appearance = AppearanceSettings(
+                                    homeLayout = homeLayout,
+                                    fontScale = fontScale,
+                                    fontColor = fontColor,
+                                    blackBackground = blackBackground,
+                                ),
                             ),
                             onDismiss = { exportOpen = false },
                         )
@@ -852,6 +986,16 @@ class MainActivity : ComponentActivity() {
         if (shown.isNotEmpty()) {
             saveOrder(shown)
             saveHidden((hidden + apps).distinct() - shown.toSet())
+        }
+        file.appearance?.let { importedAppearance ->
+            homeLayout = importedAppearance.homeLayout
+            prefs.homeLayout = importedAppearance.homeLayout
+            fontScale = importedAppearance.fontScale
+            prefs.fontScale = importedAppearance.fontScale
+            fontColor = importedAppearance.fontColor
+            prefs.fontColor = importedAppearance.fontColor
+            blackBackground = importedAppearance.blackBackground
+            prefs.blackBackground = importedAppearance.blackBackground
         }
         Toast.makeText(this, "Settings imported", Toast.LENGTH_SHORT).show()
     }

@@ -136,13 +136,14 @@ private var nextFocusRequest = 0
 fun AppRowPlaceholder() {
     val firstTile = remember { FocusRequester() }
     var selected by remember { mutableStateOf(false) }
+    val metrics = LocalHomeRowMetrics.current
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val width = tileWidth(maxWidth)
+        val width = metrics.tileWidth(maxWidth)
         LazyRow(
-            contentPadding = PaddingValues(horizontal = EdgePadding, vertical = TileGrowRoom),
-            horizontalArrangement = Arrangement.spacedBy(TileSpacing),
+            contentPadding = PaddingValues(horizontal = EdgePadding, vertical = metrics.tileGrowRoom),
+            horizontalArrangement = Arrangement.spacedBy(metrics.tileSpacing),
         ) {
-            items(VisibleTiles.toInt() + 1) { index ->
+            items(metrics.visibleTiles.toInt() + 1) { index ->
                 Card(
                     onClick = {},
                     modifier = Modifier
@@ -168,8 +169,9 @@ fun AppRowPlaceholder() {
 /** Always the height of a row of tiles, so the rest of the screen is laid out right before any tile is there */
 @Composable
 fun AppRowSpace(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val metrics = LocalHomeRowMetrics.current
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        Box(modifier = Modifier.heightIn(min = tileWidth(maxWidth) * 9f / 16f + TileGrowRoom * 2)) { content() }
+        Box(modifier = Modifier.heightIn(min = metrics.rowHeight(maxWidth))) { content() }
     }
 }
 
@@ -345,12 +347,13 @@ fun AppRow(
         })
     }
 
+    val metrics = LocalHomeRowMetrics.current
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val tileWidth = tileWidth(maxWidth)
+        val tileWidth = metrics.tileWidth(maxWidth)
         // Only scrolls when the selection leaves its slots; at either end of the row the list can't
         // scroll further, so the selection moves towards the edge instead
-        val firstPositionPx = with(LocalDensity.current) { (EdgePadding + (tileWidth + TileSpacing) * FocusSlot).toPx() }
-        val lastPositionPx = with(LocalDensity.current) { (EdgePadding + (tileWidth + TileSpacing) * LastFocusSlot).toPx() }
+        val firstPositionPx = with(LocalDensity.current) { (EdgePadding + (tileWidth + metrics.tileSpacing) * metrics.focusSlot).toPx() }
+        val lastPositionPx = with(LocalDensity.current) { (EdgePadding + (tileWidth + metrics.tileSpacing) * metrics.lastFocusSlot).toPx() }
         val scrollSpec = remember(firstPositionPx, lastPositionPx) { scrollOutsideOf(firstPositionPx, lastPositionPx) }
 
         CompositionLocalProvider(LocalBringIntoViewSpec provides scrollSpec) {
@@ -359,8 +362,8 @@ fun AppRow(
                 // Coming back down from the cog lands on the tile that was left, not the one nearest the cog
                 modifier = Modifier.focusRequester(rowFocus).focusRestorer(),
                 // Vertical padding leaves room for the focused tile to grow without being clipped
-                contentPadding = PaddingValues(horizontal = EdgePadding, vertical = TileGrowRoom),
-                horizontalArrangement = Arrangement.spacedBy(TileSpacing),
+                contentPadding = PaddingValues(horizontal = EdgePadding, vertical = metrics.tileGrowRoom),
+                horizontalArrangement = Arrangement.spacedBy(metrics.tileSpacing),
             ) {
                 if (showNoAlertsTile) {
                     item(key = NO_ALERTS_TILE_KEY) {
@@ -447,15 +450,15 @@ fun showHiddenAction(showHidden: Boolean, hiddenCount: Int, onClick: () -> Unit)
 
 /** Says Frigate has nothing to show, where the row of alerts would otherwise be above the tiles, or offers to set it up */
 @Composable
-private fun NoAlertsTile(width: Dp, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+internal fun NoAlertsTile(width: Dp, label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Card(onClick = onClick, modifier = modifier.width(width).aspectRatio(16f / 9f)) {
         Column(
             modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceVariant).padding(8.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            MdiIcon("mdi:cctv", size = 40.dp)
-            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
+            MdiIcon("mdi:cctv", size = minOf(40.dp, width * 0.27f))
+            Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
         }
     }
 }
@@ -499,7 +502,7 @@ private fun AppTile(
                 )
                 // Phone apps have no banner: show their icon on a neutral tile
                 else -> Box(modifier = content.background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-                    Image(bitmap = tile.bitmap, contentDescription = app.label, modifier = Modifier.size(56.dp))
+                    Image(bitmap = tile.bitmap, contentDescription = app.label, modifier = Modifier.size(minOf(56.dp, width * 0.38f)))
                 }
             }
         }

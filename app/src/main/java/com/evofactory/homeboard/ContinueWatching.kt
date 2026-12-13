@@ -45,6 +45,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -323,13 +324,14 @@ fun SlidingRows(
 fun ContinueWatchingRow(
     items: List<WatchItem>,
     apps: List<InstalledApp>,
-    // Down from an app tile comes here: the first card, the most recently watched
+    // Down from a row above comes here: the first card, the most recently watched
     firstCardFocus: FocusRequester,
-    // Up from any card: the app tiles, which sit behind the camera while this row shows
-    upFocus: FocusRequester,
+    rowFocus: FocusRequester = FocusRequester.Default,
+    upFocus: (slot: Int) -> FocusRequester,
+    downFocus: FocusRequester = FocusRequester.Cancel,
     onActiveChange: (Boolean) -> Unit,
     onHide: (WatchItem) -> Unit,
-    // Go back to the app tiles: Back, or nothing left in the row
+    // Go back to the top row: Back, or nothing left in the row
     onLeave: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -365,23 +367,25 @@ fun ContinueWatchingRow(
 
     if (items.isEmpty()) return
 
+    val metrics = LocalHomeRowMetrics.current
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val cardWidth = tileWidth(maxWidth)
-        val firstPositionPx = with(LocalDensity.current) { (EdgePadding + (cardWidth + TileSpacing) * FocusSlot).toPx() }
-        val lastPositionPx = with(LocalDensity.current) { (EdgePadding + (cardWidth + TileSpacing) * LastFocusSlot).toPx() }
+        val cardWidth = metrics.tileWidth(maxWidth)
+        val firstPositionPx = with(LocalDensity.current) { (EdgePadding + (cardWidth + metrics.tileSpacing) * metrics.focusSlot).toPx() }
+        val lastPositionPx = with(LocalDensity.current) { (EdgePadding + (cardWidth + metrics.tileSpacing) * metrics.lastFocusSlot).toPx() }
         val scrollSpec = remember(firstPositionPx, lastPositionPx) { scrollOutsideOf(firstPositionPx, lastPositionPx) }
 
         CompositionLocalProvider(LocalBringIntoViewSpec provides scrollSpec) {
             LazyRow(
                 state = listState,
-                modifier = Modifier.onPreviewKeyEvent { event ->
-                    if (event.key != Key.Back && event.key != Key.Escape) return@onPreviewKeyEvent false
-                    if (event.type == KeyEventType.KeyUp) onLeave()
-                    true
-                },
-                // The same height as the app tiles, so the two rows take turns in one space
-                contentPadding = PaddingValues(horizontal = EdgePadding, vertical = TileGrowRoom),
-                horizontalArrangement = Arrangement.spacedBy(TileSpacing),
+                modifier = Modifier
+                    .then(if (rowFocus != FocusRequester.Default) Modifier.focusRequester(rowFocus).focusRestorer() else Modifier)
+                    .onPreviewKeyEvent { event ->
+                        if (event.key != Key.Back && event.key != Key.Escape) return@onPreviewKeyEvent false
+                        if (event.type == KeyEventType.KeyUp) onLeave()
+                        true
+                    },
+                contentPadding = PaddingValues(horizontal = EdgePadding, vertical = metrics.tileGrowRoom),
+                horizontalArrangement = Arrangement.spacedBy(metrics.tileSpacing),
             ) {
                 itemsIndexed(items, key = { _, item -> item.key }) { index, item ->
                     val requester = requesters.getOrPut(item.key) { FocusRequester() }
@@ -394,9 +398,9 @@ fun ContinueWatchingRow(
                         modifier = Modifier
                             .then(if (index == 0) Modifier.focusRequester(firstCardFocus) else Modifier)
                             .focusRequester(requester)
-                            // Past the ends the search would otherwise jump up to the app tiles
                             .focusProperties {
-                                up = upFocus
+                                up = upFocus(listState.slotOnScreen(item.key))
+                                down = downFocus
                                 if (index == 0) left = FocusRequester.Cancel
                                 if (index == items.lastIndex) right = FocusRequester.Cancel
                             }

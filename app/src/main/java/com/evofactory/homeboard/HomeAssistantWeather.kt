@@ -33,17 +33,19 @@ fun WeatherReading(entity: HaEntity?, hourly: List<HaForecast>?, daily: List<HaF
     // From the current hour on
     val now = ZonedDateTime.now().truncatedTo(ChronoUnit.HOURS)
     val hours = hourly.orEmpty().filter { it.time?.isBefore(now) == false }.take(HOURS_SHOWN)
+    val primary = MaterialTheme.colorScheme.onSurface
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val rainUnit = entity?.attributes?.optString("precipitation_unit").orEmpty().ifEmpty { "mm" }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            MdiIcon(weatherIcon(condition), size = 32.dp)
-            Text(entity?.temperature?.let(::degrees) ?: "—", style = MaterialTheme.typography.headlineSmall)
+            MdiIcon(weatherIcon(condition), size = 32.dp, color = primary)
+            Text(entity?.temperature?.let(::degrees) ?: "—", style = MaterialTheme.typography.headlineSmall, color = primary)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     weatherLabel(condition) ?: entity?.name ?: "",
                     style = MaterialTheme.typography.bodyMedium,
+                    color = primary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -71,8 +73,8 @@ fun WeatherReading(entity: HaEntity?, hourly: List<HaForecast>?, daily: List<HaF
                 hours.forEachIndexed { index, hour ->
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(hour.time?.format(hourFormat).orEmpty(), style = MaterialTheme.typography.labelSmall, color = dim)
-                        MdiIcon(weatherIcon(hour.condition), size = 20.dp)
-                        Text(hour.temperature?.let(::degrees) ?: "—", style = MaterialTheme.typography.bodyMedium)
+                        MdiIcon(weatherIcon(hour.condition), size = 20.dp, color = primary)
+                        Text(hour.temperature?.let(::degrees) ?: "—", style = MaterialTheme.typography.bodyMedium, color = primary)
                         if (rains.any { it != null }) {
                             Text(rains[index].orEmpty(), style = MaterialTheme.typography.labelSmall, color = dim)
                         }

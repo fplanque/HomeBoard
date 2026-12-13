@@ -480,6 +480,7 @@ fun SensorReading(id: String, entity: HaEntity?, name: String? = null, iconColor
                 }
             },
             style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
         )
     }

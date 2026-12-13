@@ -55,6 +55,53 @@ private const val FILE_FORMAT = "homeboard-settings"
 /** A Home Assistant entity, with its name for showing in the list when importing */
 data class NamedEntity(val id: String, val name: String)
 
+/** Exportable Home screen layout and theme preferences (optional in older settings files). */
+data class AppearanceSettings(
+    val homeLayout: HomeLayoutConfig = HomeLayoutConfig(),
+    val fontScale: FontScalePreset = FontScalePreset.Default,
+    val fontColor: FontColorPreset = FontColorPreset.SoftGray,
+    val blackBackground: Boolean = false,
+) {
+    fun summary(): String {
+        val rows = homeLayout.orderedEnabledRows
+        val rowDesc = if (rows.isEmpty()) "no rows" else "${homeLayout.clampedVisibleRows} on screen (${rows.joinToString(", ") { it.label }})"
+        return "Panels ${homeLayout.panelSplit.label} · $rowDesc · ${fontScale.label} ${fontColor.label}"
+    }
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("visibleRows", homeLayout.clampedVisibleRows)
+        .put("rowOrder", JSONArray(HomeRowKind.normalizeOrder(homeLayout.rowOrder.map { it.key }).map { it.key }))
+        .put("enabledRows", JSONArray(homeLayout.enabledRows.map { it.key }))
+        .put("panelSplit", homeLayout.panelSplit.key)
+        .put("fontScale", fontScale.key)
+        .put("fontColor", fontColor.key)
+        .put("blackBackground", blackBackground)
+
+    companion object {
+        fun fromJson(obj: JSONObject): AppearanceSettings {
+            val orderArray = obj.optJSONArray("rowOrder")
+            val orderKeys = List(orderArray?.length() ?: 0) { orderArray!!.optString(it) }
+            val enabledArray = obj.optJSONArray("enabledRows")
+            val enabled = if (enabledArray != null) {
+                List(enabledArray.length()) { enabledArray.optString(it) }.mapNotNull(HomeRowKind::fromKey).toSet()
+            } else {
+                HomeLayoutConfig.DEFAULT_ENABLED_ROWS
+            }
+            return AppearanceSettings(
+                homeLayout = HomeLayoutConfig(
+                    visibleRows = obj.optInt("visibleRows", 1).coerceIn(MIN_VISIBLE_HOME_ROWS, MAX_VISIBLE_HOME_ROWS),
+                    rowOrder = HomeRowKind.normalizeOrder(orderKeys),
+                    enabledRows = enabled,
+                    panelSplit = PanelSplit.fromKey(obj.optString("panelSplit")),
+                ),
+                fontScale = FontScalePreset.fromKey(obj.optString("fontScale")),
+                fontColor = FontColorPreset.fromKey(obj.optString("fontColor")),
+                blackBackground = obj.optBoolean("blackBackground", false),
+            )
+        }
+    }
+}
+
 /** What can be exported or imported. The login, if any, comes with its username. */
 data class SettingsFile(
     val cameras: List<Camera> = emptyList(),
@@ -70,6 +117,7 @@ data class SettingsFile(
     val frigate: FrigateServer? = null,
     // The apps visible in the row, in their order
     val appTiles: List<NamedEntity> = emptyList(),
+    val appearance: AppearanceSettings? = null,
 ) {
     /** Only what's checked, by [Row] key */
     fun only(keys: Set<String>) = copy(
@@ -81,6 +129,7 @@ data class SettingsFile(
         topBar = topBar?.filter { "action:$it" in keys },
         frigate = frigate?.takeIf { FRIGATE_KEY in keys },
         appTiles = appTiles.takeIf { APP_TILES_KEY in keys }.orEmpty(),
+        appearance = appearance?.takeIf { APPEARANCE_KEY in keys },
     )
 
     fun toJson(): String = JSONObject()
@@ -106,6 +155,7 @@ data class SettingsFile(
                     JSONObject().put("url", it.url).put("username", it.username).put("password", it.password).put("certPin", it.certPin),
                 )
             }
+            appearance?.let { put("appearance", it.toJson()) }
         }
         .put("appTiles", entitiesToJson(appTiles))
         .toString(2)
@@ -114,6 +164,7 @@ data class SettingsFile(
 private const val LOGIN_KEY = "login"
 private const val FRIGATE_KEY = "frigate"
 private const val APP_TILES_KEY = "appTiles"
+private const val APPEARANCE_KEY = "appearance"
 
 private fun entitiesToJson(entities: List<NamedEntity>) =
     JSONArray(entities.map { JSONObject().put("id", it.id).put("name", it.name) })
@@ -128,6 +179,7 @@ fun settingsFromJson(json: String): SettingsFile? = runCatching {
     if (root.optString("format") != FILE_FORMAT) return null
     val login = root.optJSONObject("homeAssistantLogin")
     val frigate = root.optJSONObject("frigate")
+    val appearance = root.optJSONObject("appearance")
     SettingsFile(
         cameras = root.optJSONArray("cameras")?.let { camerasFromJson(it.toString()) }.orEmpty(),
         login = login?.let { HaServer(it.getString("url"), it.optString("token"), it.optString("refreshToken")) },
@@ -138,6 +190,7 @@ fun settingsFromJson(json: String): SettingsFile? = runCatching {
         topBar = root.optJSONArray("topBar")?.let { array -> List(array.length()) { array.getString(it) } },
         frigate = frigate?.let { FrigateServer(it.getString("url"), it.optString("username"), it.optString("password"), it.optString("certPin")) },
         appTiles = entitiesFromJson(root.optJSONArray("appTiles")),
+        appearance = appearance?.let(AppearanceSettings::fromJson),
     )
 }.getOrNull()
 
@@ -186,6 +239,12 @@ private fun sections(file: SettingsFile) = listOf(
             file.appTiles.takeIf { it.isNotEmpty() }?.let { tiles ->
                 Row(APP_TILES_KEY, "${tiles.size} visible apps, in their order", tiles.joinToString(", ") { it.name })
             },
+        ),
+    ),
+    Section(
+        "Appearance",
+        listOfNotNull(
+            file.appearance?.let { Row(APPEARANCE_KEY, "Home layout & typography", it.summary()) },
         ),
     ),
 ).filter { it.rows.isNotEmpty() }

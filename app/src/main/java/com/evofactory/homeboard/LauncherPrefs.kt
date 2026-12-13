@@ -211,6 +211,43 @@ class LauncherPrefs(context: Context) {
         get() = prefs.getBoolean("black_background", false)
         set(value) = prefs.edit { putBoolean("black_background", value) }
 
+    /** Text size scale across the launcher and screensaver */
+    var fontScale: FontScalePreset
+        get() = FontScalePreset.fromKey(prefs.getString("font_scale", null))
+        set(value) = prefs.edit { putString("font_scale", value.key) }
+
+    /** Primary text color preset across the launcher and screensaver */
+    var fontColor: FontColorPreset
+        get() = FontColorPreset.fromKey(prefs.getString("font_color", null))
+        set(value) = prefs.edit { putString("font_color", value.key) }
+
+    /** Home screen bottom rows (visible count, order, enabled purposes) and Camera / HA panel split */
+    var homeLayout: HomeLayoutConfig
+        get() {
+            val visibleRows = prefs.getInt("home_visible_rows", 1).coerceIn(MIN_VISIBLE_HOME_ROWS, MAX_VISIBLE_HOME_ROWS)
+            val savedOrder = HomeRowKind.normalizeOrder(readList("home_row_order"))
+            val enabled = if (prefs.contains("home_rows_enabled")) {
+                readList("home_rows_enabled").mapNotNull(HomeRowKind::fromKey).toSet()
+            } else {
+                HomeLayoutConfig.DEFAULT_ENABLED_ROWS
+            }
+            val split = PanelSplit.fromKey(prefs.getString("home_panel_split", null))
+            return HomeLayoutConfig(
+                visibleRows = visibleRows,
+                rowOrder = savedOrder,
+                enabledRows = enabled,
+                panelSplit = split,
+            )
+        }
+        set(value) {
+            prefs.edit {
+                putInt("home_visible_rows", value.clampedVisibleRows)
+                putString("home_row_order", HomeRowKind.normalizeOrder(value.rowOrder.map { it.key }).joinToString("\n") { it.key })
+                putString("home_rows_enabled", value.enabledRows.joinToString("\n") { it.key })
+                putString("home_panel_split", value.panelSplit.key)
+            }
+        }
+
     /** Which lists the Clips tab offers (Frigate dialog): alerts, detections, saved clips. None hides the tab. */
     var clipsShown: List<FrigateKind>
         get() = FrigateKind.entries.filter { prefs.getBoolean("clips_${it.api}", true) }
